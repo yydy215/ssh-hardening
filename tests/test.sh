@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Unit tests for the pure validation helpers in harden-ssh.sh.
+set -uo pipefail
+
+cd "$(dirname "$0")/.." || exit 1
+# shellcheck source=../harden-ssh.sh
+source ./harden-ssh.sh
+
+failures=0
+expect_ok() {
+    local desc="$1"; shift
+    if "$@" >/dev/null 2>&1; then
+        printf 'ok   - %s\n' "$desc"
+    else
+        printf 'FAIL - %s (expected success)\n' "$desc"
+        failures=$((failures + 1))
+    fi
+}
+expect_fail() {
+    local desc="$1"; shift
+    if "$@" >/dev/null 2>&1; then
+        printf 'FAIL - %s (expected failure)\n' "$desc"
+        failures=$((failures + 1))
+    else
+        printf 'ok   - %s\n' "$desc"
+    fi
+}
+
+expect_ok   "valid username"            validate_username alice
+expect_ok   "username with dash/underscore" validate_username alice_ops-1
+expect_fail "root is rejected"          validate_username root
+expect_fail "uppercase username"        validate_username Alice
+expect_fail "username with space"       validate_username "al ice"
+expect_fail "empty username"            validate_username ""
+
+expect_ok   "valid port"                validate_port 2222
+expect_ok   "max port"                  validate_port 65535
+expect_fail "privileged port"           validate_port 22
+expect_fail "port too large"            validate_port 70000
+expect_fail "non-numeric port"          validate_port ssh
+
+expect_ok   "IPv4 CIDR"                 validate_ip_or_cidr 203.0.113.10/32
+expect_ok   "IPv4 network"              validate_ip_or_cidr 192.168.0.0/16
+expect_ok   "bare IPv4"                 validate_ip_or_cidr 198.51.100.7
+expect_ok   "IPv6 CIDR"                 validate_ip_or_cidr 2001:db8::/32
+expect_fail "bad octet"                 validate_ip_or_cidr 999.1.1.1/32
+expect_fail "bad IPv4 prefix"           validate_ip_or_cidr 203.0.113.0/33
+expect_fail "bad IPv6 prefix"           validate_ip_or_cidr 2001:db8::/129
+expect_fail "hostname is not accepted"  validate_ip_or_cidr example.com
+
+expect_ok   "allow-port tcp"            validate_allow_port 80/tcp
+expect_ok   "allow-port udp"            validate_allow_port 53/udp
+expect_ok   "allow-port bare = tcp"     validate_allow_port 443
+expect_fail "allow-port bad proto"      validate_allow_port 80/sctp
+expect_fail "allow-port zero"           validate_allow_port 0/tcp
+expect_fail "allow-port too large"      validate_allow_port 70000/tcp
+expect_fail "allow-port garbage"        validate_allow_port http
+
+if command -v ssh-keygen >/dev/null 2>&1; then
+    tmpdir="$(mktemp -d)"
+    trap 'rm -rf "$tmpdir"' EXIT
+    ssh-keygen -q -t ed25519 -N '' -f "$tmpdir/id_ed25519"
+    expect_ok   "ed25519 public key"    validate_pubkey_line "$(cat "$tmpdir/id_ed25519.pub")"
+    expect_fail "garbage key"           validate_pubkey_line "ssh-ed25519 not-base64!! comment"
+    expect_fail "unknown key type"      validate_pubkey_line "ssh-dss AAAA comment"
+    ssh-keygen -q -t rsa -b 2048 -N '' -f "$tmpdir/id_rsa"
+    expect_fail "short RSA key"         validate_pubkey_line "$(cat "$tmpdir/id_rsa.pub")"
+fi
+
+# Dry run must not need root and must not change anything.
+drykey="$(mktemp)"
+if command -v ssh-keygen >/dev/null 2>&1; then
+    ssh-keygen -q -t ed25519 -N '' -f "${drykey}.key"
+    cp "${drykey}.key.pub" "$drykey"
+    if ./harden-ssh.sh --user alice --port 2222 --pubkey-file "$drykey" \
+        --allow-port 80/tcp,443/tcp --keep-listening-ports --dry-run >/dev/null 2>&1; then
+        printf 'ok   - dry run succeeds\n'
+    else
+        printf 'FAIL - dry run succeeds\n'
+        failures=$((failures + 1))
+    fi
+    rm -f "$drykey" "${drykey}.key" "${drykey}.key.pub"
+fi
+
+if [[ "$failures" -gt 0 ]]; then
+    printf '\n%d test(s) failed.\n' "$failures"
+    exit 1
+fi
+printf '\nAll tests passed.\n'

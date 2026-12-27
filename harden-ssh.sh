@@ -1735,7 +1735,7 @@ menu_firewall_switch() {
 
 menu_update_script() {
     printf '\n--- 更新脚本 ---\n'
-    local url="https://raw.githubusercontent.com/yydy215/ssh-hardening/main/harden-ssh.sh"
+    local url="https://raw.githubusercontent.com/zivonan/ssh-hardening/main/harden-ssh.sh"
     local self tmp answer
     self="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
     [[ -w "$self" ]] || die "当前脚本文件不可写（${self}），请用 sudo 运行后再更新，或重新运行安装命令。"

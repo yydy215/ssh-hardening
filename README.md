@@ -39,7 +39,7 @@ cat ~/.ssh/id_ed25519.pub   # 这是公钥，可以上传；私钥 id_ed25519 �
 ### 2. 在 VPS 上运行脚本（一条命令）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yydy215/ssh-hardening/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/zivonan/ssh-hardening/main/install.sh | sudo bash
 ```
 
 这一条命令会把脚本安装为系统命令 `ssh-hardening` 并直接进入中文菜单。以后再用只需：
@@ -53,7 +53,7 @@ sudo ssh-hardening
 不想安装、只想下载脚本文件运行，也是一条命令：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yydy215/ssh-hardening/main/harden-ssh.sh -o harden-ssh.sh && chmod +x harden-ssh.sh && sudo ./harden-ssh.sh
+curl -fsSL https://raw.githubusercontent.com/zivonan/ssh-hardening/main/harden-ssh.sh -o harden-ssh.sh && chmod +x harden-ssh.sh && sudo ./harden-ssh.sh
 ```
 
 注意不要用 `curl .../harden-ssh.sh | sudo bash` 直接管道运行主脚本：管道会占用标准输入，菜单就读不到你的选择。上面的安装命令没这个问题，安装器会把菜单的输入切回终端。
@@ -61,7 +61,7 @@ curl -fsSL https://raw.githubusercontent.com/yydy215/ssh-hardening/main/harden-s
 想先看代码再运行（推荐的安全习惯）：
 
 ```bash
-git clone https://github.com/yydy215/ssh-hardening.git
+git clone https://github.com/zivonan/ssh-hardening.git
 cd ssh-hardening
 less harden-ssh.sh          # 先看一遍再以 root 运行
 chmod +x harden-ssh.sh

@@ -1569,6 +1569,170 @@ menu_detect_and_allow_ports() {
     esac
 }
 
+menu_fail2ban() {
+    require_root
+    printf '\n--- fail2ban 管理 ---\n'
+    printf '  1) 查看状态\n'
+    printf '  2) 关闭并禁用（先停用，确认能登录后再开启）\n'
+    printf '  3) 开启并设为开机自启\n'
+    printf '  4) 解封 IP\n'
+    printf '  0) 返回\n'
+    local choice
+    read -r -p "请选择 [0-4]: " choice
+    case "$choice" in
+        1)
+            if ! command -v fail2ban-client >/dev/null 2>&1; then
+                warn "fail2ban 未安装。"
+                return 0
+            fi
+            if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+                systemctl status fail2ban --no-pager -n 5 || true
+            fi
+            fail2ban-client status sshd 2>/dev/null \
+                || warn "fail2ban 未运行，或 sshd jail 未启用。"
+            if [[ -f /etc/fail2ban/jail.d/sshd-hardening.local ]]; then
+                printf '当前 jail 配置（/etc/fail2ban/jail.d/sshd-hardening.local）：\n'
+                sed 's/^/    /' /etc/fail2ban/jail.d/sshd-hardening.local
+            fi
+            ;;
+        2)
+            if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+                systemctl disable --now fail2ban
+            else
+                service fail2ban stop || true
+            fi
+            log "fail2ban 已关闭并禁用开机自启，已有的封禁规则随之移除。"
+            log "现在在新终端测试登录：ssh -p $(current_ssh_port || echo 22) <用户名>@<服务器IP>"
+            log "确认能登录后，回到菜单选择开启 fail2ban。"
+            ;;
+        3)
+            SSH_PORT="$(current_ssh_port)"
+            [[ -n "$SSH_PORT" ]] || SSH_PORT="22"
+            FAIL2BAN=1
+            setup_fail2ban
+            if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+                systemctl enable --now fail2ban >/dev/null 2>&1 || true
+            fi
+            fail2ban-client status sshd 2>/dev/null \
+                || warn "fail2ban 已尝试开启，但 sshd jail 状态读取失败，请检查：systemctl status fail2ban"
+            log "fail2ban 已开启（监控 SSH 端口 ${SSH_PORT}）并设为开机自启。"
+            ;;
+        4)
+            local ip
+            read -r -p "请输入要解封的 IP: " ip
+            if [[ "$ip" == */* ]] || ! validate_ip_or_cidr "$ip"; then
+                die "IP 格式无效：${ip}"
+            fi
+            if fail2ban-client ping >/dev/null 2>&1; then
+                fail2ban-client set sshd unbanip "$ip" \
+                    && log "已解封 ${ip}。" \
+                    || warn "解封失败，该 IP 可能未被封禁。"
+            else
+                warn "fail2ban 未运行，封禁规则不生效，无需解封。"
+            fi
+            ;;
+        0)
+            return 0
+            ;;
+        *)
+            warn "无效选择，请输入 0-4。"
+            ;;
+    esac
+}
+
+menu_firewall_switch() {
+    require_root
+    printf '\n--- 防火墙开关 ---\n'
+    printf '  1) 查看防火墙状态\n'
+    printf '  2) 关闭所有防火墙，放行所有端口（临时排障用）\n'
+    printf '  3) 重新开启防火墙（恢复之前的规则）\n'
+    printf '  0) 返回\n'
+    local choice
+    read -r -p "请选择 [0-3]: " choice
+    case "$choice" in
+        1)
+            if command -v ufw >/dev/null 2>&1; then
+                printf 'ufw 状态：\n'
+                ufw status verbose 2>/dev/null | sed 's/^/    /' || true
+            else
+                printf 'ufw：未安装\n'
+            fi
+            if command -v firewall-cmd >/dev/null 2>&1; then
+                printf 'firewalld 状态：%s\n' \
+                    "$(firewall-cmd --state 2>/dev/null || echo 未运行)"
+            else
+                printf 'firewalld：未安装\n'
+            fi
+            warn "云安全组是独立的一层，脚本无法查看或修改，请在云厂商控制台确认。"
+            ;;
+        2)
+            local answer
+            warn "关闭防火墙后所有端口都会暴露在公网，包括 SSH 和其它服务。"
+            warn "仅建议临时排障使用，确认能登录后请立即重新开启。"
+            read -r -p "确认关闭所有防火墙、放行所有端口？[y/N]: " answer
+            [[ "$answer" =~ ^[Yy]$ ]] || die "已取消。"
+            if command -v ufw >/dev/null 2>&1; then
+                ufw disable >/dev/null 2>&1 || true
+                log "ufw 已关闭（规则保留，重新开启时恢复）。"
+            fi
+            if command -v firewall-cmd >/dev/null 2>&1; then
+                if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+                    systemctl disable --now firewalld >/dev/null 2>&1 || true
+                else
+                    service firewalld stop >/dev/null 2>&1 || true
+                fi
+                log "firewalld 已关闭并禁用开机自启（永久规则保留）。"
+            fi
+            if ! command -v ufw >/dev/null 2>&1 \
+                && ! command -v firewall-cmd >/dev/null 2>&1; then
+                warn "未检测到 ufw/firewalld，主机防火墙本来就没有启用。"
+            fi
+            warn "注意：手动添加的 iptables/nftables 规则和 Docker 的规则不会被清除；云安全组也不会被修改，如仍连不上请检查安全组。"
+            log "现在所有主机端口均已放行。请在新终端测试登录，确认无误后回到菜单重新开启防火墙。"
+            ;;
+        3)
+            local port
+            port="$(current_ssh_port)"
+            [[ -n "$port" ]] || port="22"
+            detect_firewall_backend
+            case "$FIREWALL_BACKEND" in
+                ufw)
+                    command -v ufw >/dev/null 2>&1 || die "ufw 未安装，请先用菜单 5 配置防火墙。"
+                    # 开启前先确保 SSH 端口放行，避免把自己锁在外面。
+                    ufw allow "${port}/tcp" comment 'SSH (hardened)' >/dev/null
+                    ufw --force enable >/dev/null
+                    log "ufw 已重新开启，之前的规则已恢复，SSH 端口 ${port}/tcp 已放行。"
+                    ufw status numbered 2>/dev/null | sed 's/^/    /' || true
+                    ;;
+                firewalld)
+                    command -v firewall-cmd >/dev/null 2>&1 || die "firewalld 未安装，请先用菜单 5 配置防火墙。"
+                    if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+                        systemctl enable --now firewalld >/dev/null 2>&1 \
+                            || die "firewalld 启动失败。检查：systemctl status firewalld"
+                    else
+                        service firewalld start || die "firewalld 启动失败。"
+                    fi
+                    local zone
+                    zone="$(firewall-cmd --get-default-zone)"
+                    firewall-cmd --permanent --zone="$zone" --add-port="${port}/tcp" >/dev/null
+                    firewall-cmd --reload >/dev/null
+                    log "firewalld 已重新开启并设为开机自启，之前的永久规则已恢复，SSH 端口 ${port}/tcp 已放行。"
+                    ;;
+                *)
+                    die "未检测到 ufw/firewalld，请先用菜单 5 配置防火墙。"
+                    ;;
+            esac
+            warn "记得把云安全组也恢复为只放行需要的端口。"
+            ;;
+        0)
+            return 0
+            ;;
+        *)
+            warn "无效选择，请输入 0-3。"
+            ;;
+    esac
+}
+
 menu_update_script() {
     printf '\n--- 更新脚本 ---\n'
     local url="https://raw.githubusercontent.com/yydy215/ssh-hardening/main/harden-ssh.sh"
@@ -1617,12 +1781,14 @@ interactive_menu() {
         printf '  7) 关闭旧 SSH 端口（防火墙）\n'
         printf '  8) 更新脚本到最新版\n'
         printf '  9) 检测已用端口并一键放行\n'
+        printf ' 10) fail2ban 管理（关闭/开启/解封 IP）\n'
+        printf ' 11) 防火墙开关（关闭放行所有端口 / 重新开启）\n'
         printf '  0) 退出\n'
         printf '========================================\n'
         if [[ "$EUID" -ne 0 ]]; then
             warn "当前不是 root：除查看状态外，其它操作需要用 sudo 运行。"
         fi
-        read -r -p "请选择 [0-9]: " choice || return 0
+        read -r -p "请选择 [0-11]: " choice || return 0
         case "$choice" in
             1) WIZARD=1; run_menu_action run_full ;;
             2) run_menu_action menu_add_user ;;
@@ -1633,8 +1799,10 @@ interactive_menu() {
             7) run_menu_action menu_close_old_port ;;
             8) run_menu_action menu_update_script ;;
             9) run_menu_action menu_detect_and_allow_ports ;;
+            10) run_menu_action menu_fail2ban ;;
+            11) run_menu_action menu_firewall_switch ;;
             0) printf '再见。\n'; return 0 ;;
-            *) warn "无效选择，请输入 0-9。" ;;
+            *) warn "无效选择，请输入 0-11。" ;;
         esac
         # 每个动作使用独立的全局状态，避免相互影响。
         SSH_USER=""; SSH_PORT=""; PUBKEY_INPUT=""; PUBKEY_FILE=""

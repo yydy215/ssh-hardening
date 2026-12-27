@@ -83,9 +83,11 @@ sudo ./harden-ssh.sh        # 进入中文交互菜单
   7) 关闭旧 SSH 端口（防火墙）
   8) 更新脚本到最新版
   9) 检测已用端口并一键放行
+ 10) fail2ban 管理（关闭/开启/解封 IP）
+ 11) 防火墙开关（关闭放行所有端口 / 重新开启）
   0) 退出
 ========================================
-请选择 [0-9]:
+请选择 [0-11]:
 ```
 
 非交互式示例：
@@ -149,7 +151,7 @@ Host my-vps
 - `--passwordless-sudo`：sudo 免密。方便，但私钥一旦泄露就等于 root，默认不开启。
 - `--no-sudo`：不授予 sudo。
 - `--allow-root-key`：`PermitRootLogin prohibit-password`（允许 root 用公钥登录）。默认是更严格的 `no`。
-- `--fail2ban`：安装并配置 fail2ban。
+- `--fail2ban`：安装并配置 fail2ban。如果还没确认新登录方式能用，建议先关掉 fail2ban 测试登录，确认无误后再开启，避免失败尝试把自己封掉：菜单 `10) fail2ban 管理` 里可以关闭/开启/解封 IP；手动命令是 `sudo systemctl disable --now fail2ban`（关闭）和 `sudo systemctl enable --now fail2ban`（开启）。
 - `--allow-agent-forwarding` / `--allow-tcp-forwarding`：按需放开转发。
 - `--dry-run`：只校验和打印计划。
 
@@ -160,6 +162,7 @@ Host my-vps
 - `--keep-listening-ports`：把当前正在监听的端口全部保留放行。交互模式下脚本检测到已有服务（比如 80/443）会主动问你；非交互模式下必须明确选择这一项、`--allow-port` 或 `--firewall-ssh-only`，脚本不会默默把你的网站关掉。
 - `--firewall-ssh-only`：入站只放行 SSH，其它服务将不可达。
 - `--no-firewall`：跳过防火墙（自己管理 nftables/iptables 时用）。
+- 菜单 `11) 防火墙开关`：临时排障时可一键关闭所有主机防火墙、放行所有端口（ufw/firewalld 规则保留，重新开启时恢复，开启前会自动先放行当前 SSH 端口防锁死）。手动命令：`sudo ufw disable` 和 `sudo systemctl disable --now firewalld`；重新开启：`sudo ufw --force enable` 或 `sudo systemctl enable --now firewalld`。注意云安全组是独立一层，脚本改不了，排障时也要在云控制台放行，恢复时记得收紧。
 - `--close-old-ssh-port [--old-port N]`：独立模式，只把旧 SSH 端口从防火墙移除，测试新登录成功后运行。
 
 几点说明：

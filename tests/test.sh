@@ -103,6 +103,18 @@ else
     printf 'FAIL - menu has detect-and-allow ports option\n'
     failures=$((failures + 1))
 fi
+if grep -q 'fail2ban 管理' <<< "$menu_out"; then
+    printf 'ok   - menu has fail2ban management option\n'
+else
+    printf 'FAIL - menu has fail2ban management option\n'
+    failures=$((failures + 1))
+fi
+if grep -q '防火墙开关' <<< "$menu_out"; then
+    printf 'ok   - menu has firewall switch option\n'
+else
+    printf 'FAIL - menu has firewall switch option\n'
+    failures=$((failures + 1))
+fi
 help_out="$(./harden-ssh.sh --help 2>/dev/null)"
 if grep -q '中文交互菜单' <<< "$help_out"; then
     printf 'ok   - Chinese help\n'

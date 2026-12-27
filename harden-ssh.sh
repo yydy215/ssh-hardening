@@ -51,6 +51,7 @@ declare -a PUBKEYS=()
 declare -a ALLOW_FROM=()
 declare -a EXTRA_PORTS=()       # normalized "80/tcp" entries from --allow-port
 declare -a DETECTED_PORTS=()    # currently listening non-SSH ports
+declare -A DETECTED_PROCESS=()  # "port/proto" -> process name, if known
 declare -a OLD_SSH_PORTS=()     # SSH ports in use before the change
 FIREWALL_BACKEND=""
 OLD_PORTS_CLOSED=0
@@ -458,9 +459,10 @@ detect_firewall_backend() {
 # Fills DETECTED_PORTS with non-localhost listening ports other than SSH.
 detect_listening_ports() {
     DETECTED_PORTS=()
+    DETECTED_PROCESS=()
     command -v ss >/dev/null 2>&1 || return 0
-    local proto local_addr addr port entry
-    while read -r proto _ _ _ local_addr _ _; do
+    local proto local_addr addr port entry process_info process_name old
+    while read -r proto _ _ _ local_addr _ process_info; do
         [[ "$proto" == "tcp" || "$proto" == "udp" ]] || continue
         addr="${local_addr%:*}"
         port="${local_addr##*:}"
@@ -470,16 +472,26 @@ detect_listening_ports() {
             127.*|"[::1]"|"::1") continue ;;
         esac
         entry="${port}/${proto}"
-        [[ "$port" == "$SSH_PORT" ]] && continue
+        [[ -n "$SSH_PORT" && "$port" == "$SSH_PORT" ]] && continue
         # Old SSH ports are handled separately (kept temporarily).
-        local old
         for old in "${OLD_SSH_PORTS[@]+"${OLD_SSH_PORTS[@]}"}"; do
             [[ "$port" == "$old" ]] && entry=""
         done
         [[ -n "$entry" ]] || continue
-        array_contains "$entry" "${DETECTED_PORTS[@]+"${DETECTED_PORTS[@]}"}" \
-            || DETECTED_PORTS+=("$entry")
-    done < <(ss -H -lntu 2>/dev/null || true)
+        if ! array_contains "$entry" "${DETECTED_PORTS[@]+"${DETECTED_PORTS[@]}"}"; then
+            DETECTED_PORTS+=("$entry")
+            process_name="$(sed -n 's/.*users:(("\([^"]*\)".*/\1/p' <<< "$process_info")"
+            DETECTED_PROCESS["$entry"]="${process_name:-未知进程}"
+        fi
+    done < <(ss -H -lntup 2>/dev/null || true)
+    if [[ ${#DETECTED_PORTS[@]} -gt 1 ]]; then
+        local -a sorted=()
+        local line
+        while read -r line; do
+            sorted+=("$line")
+        done < <(printf '%s\n' "${DETECTED_PORTS[@]}" | sort -t/ -k1,1n -k2,2)
+        DETECTED_PORTS=("${sorted[@]}")
+    fi
 }
 
 # Fills OLD_SSH_PORTS from the current sshd config and this session.
@@ -1395,7 +1407,11 @@ menu_configure_firewall() {
     OLD_SSH_PORTS=()
     detect_listening_ports
     if [[ ${#DETECTED_PORTS[@]} -gt 0 ]]; then
-        printf '检测到正在监听的其它服务端口：%s\n' "${DETECTED_PORTS[*]}"
+        printf '检测到正在监听的其它服务端口：\n'
+        local detected_entry
+        for detected_entry in "${DETECTED_PORTS[@]}"; do
+            printf '    %-16s %s\n' "$detected_entry" "${DETECTED_PROCESS[$detected_entry]:-未知进程}"
+        done
         read -r -p "保留这些端口放行吗？[Y/n]: " answer
         [[ "$answer" =~ ^[Nn]$ ]] || KEEP_LISTENING_PORTS=1
     fi
@@ -1437,6 +1453,120 @@ menu_close_old_port() {
     [[ "$answer" =~ ^[Yy]$ ]] || die "已取消。"
     remove_old_ssh_port "$OLD_PORT_TO_CLOSE"
     log "完成。如云安全组中也放行了端口 ${OLD_PORT_TO_CLOSE}，请一并关闭。"
+}
+
+menu_detect_and_allow_ports() {
+    require_root
+    printf '\n--- 检测已用端口并一键放行 ---\n'
+    command -v ss >/dev/null 2>&1 \
+        || die "未找到 ss 命令（iproute2），无法检测监听端口。"
+    # 这里要检测全部已用端口，包括 SSH 本身。
+    SSH_PORT=""
+    OLD_SSH_PORTS=()
+    detect_listening_ports
+    if [[ ${#DETECTED_PORTS[@]} -eq 0 ]]; then
+        warn "未检测到对外监听的端口（仅本机 127.0.0.1 监听的服务不需要放行）。"
+        return 0
+    fi
+    printf '检测到以下对外监听端口：\n'
+    local i entry
+    for i in "${!DETECTED_PORTS[@]}"; do
+        entry="${DETECTED_PORTS[$i]}"
+        printf '  %2d) %-16s %s\n' "$((i + 1))" "$entry" "${DETECTED_PROCESS[$entry]:-未知进程}"
+    done
+    printf '说明：端口跳跃的端口段（如 Hysteria2 的 UDP 端口段）不会出现在这里，\n'
+    printf '      因为服务实际只监听其中一个端口；端口段请用 ufw/firewalld 命令手动放行。\n'
+
+    local selection
+    printf '\n直接回车 = 一键全部放行；输入序号（逗号分隔）= 只放行所选；输入 0 = 取消。\n'
+    read -r -p "请选择: " selection
+    [[ "$selection" == "0" ]] && die "已取消。"
+
+    local -a selected=()
+    if [[ -z "$selection" ]]; then
+        selected=("${DETECTED_PORTS[@]}")
+    else
+        local -a numbers=()
+        local n
+        IFS=',' read -r -a numbers <<< "$selection"
+        for n in "${numbers[@]}"; do
+            n="${n//[[:space:]]/}"
+            [[ "$n" =~ ^[0-9]+$ ]] && (( n >= 1 && n <= ${#DETECTED_PORTS[@]} )) \
+                || die "序号无效：${n}"
+            entry="${DETECTED_PORTS[$((n - 1))]}"
+            array_contains "$entry" "${selected[@]+"${selected[@]}"}" \
+                || selected+=("$entry")
+        done
+    fi
+    [[ ${#selected[@]} -gt 0 ]] || die "未选择任何端口。"
+    printf '将放行：%s\n' "${selected[*]}"
+
+    # 防火墙已启用：只添加规则，不改变现有默认策略。
+    if command -v ufw >/dev/null 2>&1 \
+        && ufw status 2>/dev/null | grep -qi '^Status: active'; then
+        for entry in "${selected[@]}"; do
+            ufw allow "$entry" comment 'detected by harden-ssh' >/dev/null
+            log "ufw：已放行 ${entry}（${DETECTED_PROCESS[$entry]:-未知进程}）。"
+        done
+        log "完成。检查规则：ufw status numbered"
+        return 0
+    fi
+    if command -v firewall-cmd >/dev/null 2>&1 \
+        && [[ "$(firewall-cmd --state 2>/dev/null || true)" == "running" ]]; then
+        local zone
+        zone="$(firewall-cmd --get-default-zone)"
+        for entry in "${selected[@]}"; do
+            firewall-cmd --permanent --zone="$zone" --add-port="$entry" >/dev/null
+            log "firewalld：已放行 ${entry}（${DETECTED_PROCESS[$entry]:-未知进程}）。"
+        done
+        firewall-cmd --reload >/dev/null
+        log "完成。检查规则：firewall-cmd --list-all"
+        return 0
+    fi
+
+    # 防火墙未启用：询问是否同时启用（默认拒绝其它入站）。
+    local answer
+    printf '当前防火墙未启用。\n'
+    printf '  1) 启用防火墙并放行所选端口（默认拒绝其它入站，推荐）\n'
+    printf '  2) 仅添加放行规则，暂不启用防火墙\n'
+    printf '  0) 取消\n'
+    read -r -p "请选择 [1/2/0，默认 1]: " answer
+    case "$answer" in
+        0) die "已取消。" ;;
+        2)
+            detect_firewall_backend
+            if [[ "$FIREWALL_BACKEND" == "ufw" ]]; then
+                command -v ufw >/dev/null 2>&1 || install_package ufw \
+                    || die "ufw 安装失败。"
+                for entry in "${selected[@]}"; do
+                    ufw allow "$entry" comment 'detected by harden-ssh' >/dev/null
+                    log "ufw：已添加放行规则 ${entry}（防火墙启用后生效）。"
+                done
+            elif [[ "$FIREWALL_BACKEND" == "firewalld" ]] \
+                && command -v firewall-offline-cmd >/dev/null 2>&1; then
+                for entry in "${selected[@]}"; do
+                    firewall-offline-cmd --add-port="$entry" >/dev/null
+                    log "firewalld：已添加放行规则 ${entry}（防火墙启用后生效）。"
+                done
+            else
+                die "当前后端不支持离线添加规则，请选择启用防火墙。"
+            fi
+            ;;
+        *)
+            # 启用防火墙：SSH 端口单独放行，其余所选端口一并放行。
+            SSH_PORT="$(current_ssh_port)"
+            [[ -n "$SSH_PORT" ]] || SSH_PORT="22"
+            EXTRA_PORTS=()
+            for entry in "${selected[@]}"; do
+                [[ "$entry" == "${SSH_PORT}/tcp" ]] && continue
+                EXTRA_PORTS+=("$entry")
+            done
+            OLD_SSH_PORTS=()
+            FIREWALL=1
+            setup_firewall
+            log "防火墙已启用，所选端口已放行。记得在云安全组同步放行。"
+            ;;
+    esac
 }
 
 menu_update_script() {
@@ -1486,12 +1616,13 @@ interactive_menu() {
         printf '  6) 查看当前 SSH 状态\n'
         printf '  7) 关闭旧 SSH 端口（防火墙）\n'
         printf '  8) 更新脚本到最新版\n'
+        printf '  9) 检测已用端口并一键放行\n'
         printf '  0) 退出\n'
         printf '========================================\n'
         if [[ "$EUID" -ne 0 ]]; then
             warn "当前不是 root：除查看状态外，其它操作需要用 sudo 运行。"
         fi
-        read -r -p "请选择 [0-8]: " choice || return 0
+        read -r -p "请选择 [0-9]: " choice || return 0
         case "$choice" in
             1) WIZARD=1; run_menu_action run_full ;;
             2) run_menu_action menu_add_user ;;
@@ -1501,13 +1632,14 @@ interactive_menu() {
             6) run_menu_action menu_show_status ;;
             7) run_menu_action menu_close_old_port ;;
             8) run_menu_action menu_update_script ;;
+            9) run_menu_action menu_detect_and_allow_ports ;;
             0) printf '再见。\n'; return 0 ;;
-            *) warn "无效选择，请输入 0-8。" ;;
+            *) warn "无效选择，请输入 0-9。" ;;
         esac
         # 每个动作使用独立的全局状态，避免相互影响。
         SSH_USER=""; SSH_PORT=""; PUBKEY_INPUT=""; PUBKEY_FILE=""
         ALLOW_FROM_RAW=""; EXTRA_PORTS_RAW=""; WIZARD=0
-        PUBKEYS=(); ALLOW_FROM=(); EXTRA_PORTS=(); DETECTED_PORTS=()
+        PUBKEYS=(); ALLOW_FROM=(); EXTRA_PORTS=(); DETECTED_PORTS=(); DETECTED_PROCESS=()
         OLD_SSH_PORTS=(); KEEP_LISTENING_PORTS=0; FIREWALL=1
         SUDO_MODE="password"; FAIL2BAN=0; BACKUP_DIR=""
     done

@@ -97,6 +97,12 @@ else
     printf 'FAIL - menu status view\n'
     failures=$((failures + 1))
 fi
+if grep -q '检测已用端口并一键放行' <<< "$menu_out"; then
+    printf 'ok   - menu has detect-and-allow ports option\n'
+else
+    printf 'FAIL - menu has detect-and-allow ports option\n'
+    failures=$((failures + 1))
+fi
 help_out="$(./harden-ssh.sh --help 2>/dev/null)"
 if grep -q '中文交互菜单' <<< "$help_out"; then
     printf 'ok   - Chinese help\n'

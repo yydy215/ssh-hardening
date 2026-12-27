@@ -44,6 +44,8 @@ ALLOW_AGENT_FORWARDING=0
 ALLOW_TCP_FORWARDING=0
 ASSUME_YES=0
 DRY_RUN=0
+MENU=0
+WIZARD=0
 
 declare -a PUBKEYS=()
 declare -a ALLOW_FROM=()
@@ -63,61 +65,57 @@ die()  { printf '[x] %s\n' "$*" >&2; exit 1; }
 
 usage() {
     cat <<'EOF'
-Usage:
-  sudo ./harden-ssh.sh [options]
+用法：
+  sudo ./harden-ssh.sh              进入中文交互菜单（推荐）
+  sudo ./harden-ssh.sh --menu       进入中文交互菜单
+  sudo ./harden-ssh.sh [选项]       命令行模式（适合自动化/脚本调用）
 
-Interactive (recommended for the first run):
-  sudo ./harden-ssh.sh
+交互菜单包含：一键加固、添加管理员用户、修改登录端口、添加公钥、
+配置防火墙、查看当前状态、关闭旧端口。
 
-Non-interactive example:
+命令行示例：
   sudo ./harden-ssh.sh \
     --user alice \
     --port 2222 \
     --pubkey-file ./id_ed25519.pub \
     --allow-from 203.0.113.10/32 \
+    --allow-port 80/tcp,443/tcp \
     --fail2ban \
     --yes
 
-Options:
-  --user NAME              Normal admin user to create/use (never root).
-  --port PORT              New SSH port, 1024-65535.
-  --pubkey "KEY"           Public key content, e.g. "ssh-ed25519 AAAA... comment".
-  --pubkey-file PATH       File containing public key(s), one per line.
-  --allow-from IP/CIDR     Only allow this user from this address/range.
-                           Repeatable, or comma-separated. Beware dynamic IPs.
-  --passwordless-sudo      sudo without a password (key compromise = root).
-                           Default instead prompts for a sudo-only password;
-                           SSH password login stays disabled either way.
-  --no-sudo                Do not grant sudo to the user.
-  --allow-root-key         PermitRootLogin prohibit-password instead of no.
-                           Default is the safer "no".
-  --fail2ban               Install/configure fail2ban for sshd (defence in depth).
-  --allow-agent-forwarding Allow SSH agent forwarding (default: no).
-  --allow-tcp-forwarding   Allow local+remote TCP forwarding
-                           (default: local forwarding only).
+选项：
+  --menu                   中文交互菜单。
+  --user 名称              要创建/使用的普通管理员用户（不能是 root）。
+  --port 端口              新 SSH 端口，1024-65535。
+  --pubkey "公钥内容"      例如 "ssh-ed25519 AAAA... 注释"。
+  --pubkey-file 路径       存放公钥的文件，每行一把。
+  --allow-from IP/CIDR     只允许该来源地址登录，可重复或逗号分隔。
+                           注意：家庭宽带动态 IP 慎用，会把自己锁在外面。
+  --passwordless-sudo      sudo 免密（私钥泄露即等于 root，不推荐）。
+                           默认设置一个仅用于 sudo 的密码，SSH 密码登录仍关闭。
+  --no-sudo                不给该用户 sudo 权限。
+  --allow-root-key         PermitRootLogin prohibit-password（允许 root 公钥登录）。
+                           默认是更严格的 no（禁止 root 登录）。
+  --fail2ban               安装并配置 fail2ban（纵深防御）。
+  --allow-agent-forwarding 允许 SSH Agent 转发（默认禁止）。
+  --allow-tcp-forwarding   允许本地+远程 TCP 转发（默认仅本地转发）。
 
-Firewall (enabled by default; ufw on Debian/Ubuntu, firewalld on
-RHEL-family; default-deny incoming, allow outgoing, allow the new SSH
-port, and keep the old SSH port open until you confirm the new login):
-  --firewall               Enable the firewall step (this is the default).
-  --no-firewall            Skip the firewall entirely (alias: --skip-firewall).
-  --allow-port PORT[/PROTO]
-                           Also allow this inbound port, e.g. 80/tcp or
-                           443/tcp. Repeatable, or comma-separated.
-  --keep-listening-ports   Also allow every port that is currently
-                           listening (existing web/other services).
-  --firewall-ssh-only      Allow only SSH inbound; other listening
-                           services will become unreachable.
-  --close-old-ssh-port     Standalone mode: only remove the old SSH port
-                           (default 22, see --old-port) from the firewall.
-                           Run this after the new login is tested.
-  --old-port PORT          Old SSH port for --close-old-ssh-port.
-  --dry-run                Validate inputs and print the plan; change nothing.
-  --yes                    Skip the confirmation prompt.
-  -h, --help               Show this help.
+防火墙（默认启用；Debian/Ubuntu 用 ufw，RHEL 系用 firewalld；
+默认拒绝入站、允许出站、放行新 SSH 端口，旧端口等你确认新登录后再关）：
+  --firewall               启用防火墙步骤（默认）。
+  --no-firewall            跳过防火墙（别名 --skip-firewall）。
+  --allow-port 端口[/协议] 额外放行入站端口，如 80/tcp、443/tcp，可重复。
+  --keep-listening-ports   保留当前所有正在监听的端口放行。
+  --firewall-ssh-only      入站只放行 SSH，其它服务将不可达。
+  --close-old-ssh-port     独立模式：只把旧 SSH 端口从防火墙移除
+                           （默认 22，见 --old-port），新登录测试成功后运行。
+  --old-port 端口          --close-old-ssh-port 要关闭的旧端口。
 
-IMPORTANT: keep your current SSH session open until you have successfully
-logged in through the new port/user in a second terminal.
+  --dry-run                只校验输入并打印计划，不做任何修改。
+  --yes                    跳过确认提示。
+  -h, --help               显示本帮助。
+
+重要：新登录测试成功之前，不要关闭当前 SSH 会话。
 EOF
 }
 
@@ -216,19 +214,19 @@ validate_pubkey_line() {
         sk-ecdsa-sha2-nistp256@openssh.com|ssh-rsa)
             ;;
         *)
-            warn "Unsupported or invalid public key type: ${key_type:-<empty>}"
-            warn "Use an Ed25519 key if possible: ssh-keygen -t ed25519 -a 100"
+            warn "不支持或无效的公钥类型： ${key_type:-<empty>}"
+            warn "建议使用 Ed25519 密钥：ssh-keygen -t ed25519 -a 100"
             return 1
             ;;
     esac
-    info="$(pubkey_info "$line")" || { warn "Public key failed ssh-keygen validation."; return 1; }
+    info="$(pubkey_info "$line")" || { warn "公钥未通过 ssh-keygen 校验。"; return 1; }
     bits="${info%% *}"
     type="${info##* }"
     if [[ "$key_type" == "ssh-rsa" ]] && (( bits < 3072 )); then
-        warn "RSA key is only ${bits} bits; use at least 3072, preferably Ed25519."
+        warn "RSA 密钥只有 ${bits} 位；至少需要 3072 位，更推荐 Ed25519。"
         return 1
     fi
-    log "Public key OK: ${type}, ${bits} bits."
+    log "公钥校验通过：${type}，${bits} 位。"
     return 0
 }
 
@@ -238,17 +236,17 @@ collect_pubkeys() {
         PUBKEYS+=("$PUBKEY_INPUT")
     fi
     if [[ -n "$PUBKEY_FILE" ]]; then
-        [[ -f "$PUBKEY_FILE" ]] || die "Public key file not found: $PUBKEY_FILE"
+        [[ -f "$PUBKEY_FILE" ]] || die "公钥文件不存在： $PUBKEY_FILE"
         while IFS= read -r line || [[ -n "$line" ]]; do
             line="${line#"${line%%[![:space:]]*}"}"   # trim leading space
             [[ -z "$line" || "$line" == \#* ]] && continue
             PUBKEYS+=("$line")
         done < "$PUBKEY_FILE"
     fi
-    [[ ${#PUBKEYS[@]} -gt 0 ]] || die "No public key supplied. Use --pubkey or --pubkey-file. Never paste a private key."
+    [[ ${#PUBKEYS[@]} -gt 0 ]] || die "未提供公钥。请使用 --pubkey 或 --pubkey-file。切勿粘贴私钥。"
     for line in "${PUBKEYS[@]}"; do
-        [[ "$line" != *"PRIVATE KEY"* ]] || die "That looks like a PRIVATE key. Only ever upload the .pub public key."
-        validate_pubkey_line "$line" || die "Invalid public key; aborting before making changes."
+        [[ "$line" != *"PRIVATE KEY"* ]] || die "这看起来是私钥！只能上传 .pub 公钥。"
+        validate_pubkey_line "$line" || die "公钥无效；在做任何修改前已中止。"
     done
 }
 
@@ -257,21 +255,60 @@ collect_pubkeys() {
 is_tty() { [[ -t 0 && -t 1 ]]; }
 
 prompt_missing() {
-    local suggested input
+    local suggested input choice
     if [[ -z "$SSH_USER" ]]; then
-        is_tty || die "Missing --user (and no terminal to prompt on)."
-        read -r -p "Admin username to create/use (not root): " SSH_USER
+        is_tty || die "缺少 --user（且没有终端可供输入）。"
+        while true; do
+            read -r -p "请输入管理员用户名（不能是 root）: " SSH_USER
+            validate_username "$SSH_USER" && break
+            warn "用户名无效：只能用小写字母/数字/_/-，以字母或 _ 开头，且不能是 root。"
+        done
     fi
     if [[ -z "$SSH_PORT" ]]; then
-        is_tty || die "Missing --port (and no terminal to prompt on)."
+        is_tty || die "缺少 --port（且没有终端可供输入）。"
         suggested=$((20000 + RANDOM % 40000))
-        read -r -p "New SSH port [${suggested}]: " input
-        SSH_PORT="${input:-$suggested}"
+        while true; do
+            read -r -p "请输入新的 SSH 登录端口 [${suggested}]: " input
+            SSH_PORT="${input:-$suggested}"
+            validate_port "$SSH_PORT" && break
+            warn "端口无效：请选择 1024-65535。"
+        done
     fi
     if [[ -z "$PUBKEY_INPUT" && -z "$PUBKEY_FILE" ]]; then
-        is_tty || die "Missing --pubkey/--pubkey-file (and no terminal to prompt on)."
-        printf 'Paste the PUBLIC key (contents of e.g. ~/.ssh/id_ed25519.pub):\n'
-        IFS= read -r PUBKEY_INPUT
+        is_tty || die "缺少 --pubkey/--pubkey-file（且没有终端可供输入）。"
+        printf '添加公钥的方式：\n'
+        printf '  1) 粘贴公钥内容（推荐）\n'
+        printf '  2) 指定公钥文件路径\n'
+        read -r -p "请选择 [1/2，默认 1]: " choice
+        if [[ "$choice" == "2" ]]; then
+            read -r -p "请输入公钥文件路径: " PUBKEY_FILE
+        else
+            printf '请粘贴公钥内容（例如 ~/.ssh/id_ed25519.pub 的内容，切勿粘贴私钥）:\n'
+            IFS= read -r PUBKEY_INPUT
+        fi
+    fi
+
+    # 向导模式下继续询问可选设置（均可直接回车跳过/选默认）。
+    if [[ "$WIZARD" -eq 1 ]] && is_tty; then
+        printf '\nsudo 权限方式：\n'
+        printf '  1) sudo 需要密码（推荐，私钥泄露也不能直接提权）\n'
+        printf '  2) sudo 免密（方便，但私钥泄露即等于 root）\n'
+        printf '  3) 不给 sudo 权限\n'
+        read -r -p "请选择 [1/2/3，默认 1]: " choice
+        case "$choice" in
+            2) SUDO_MODE="nopasswd" ;;
+            3) SUDO_MODE="none" ;;
+            *) SUDO_MODE="password" ;;
+        esac
+
+        if [[ -z "$ALLOW_FROM_RAW" ]]; then
+            read -r -p "只允许哪些 IP/CIDR 登录？（多个用逗号分隔，直接回车=不限制；动态 IP 慎填）: " ALLOW_FROM_RAW
+        fi
+        if [[ -z "$EXTRA_PORTS_RAW" ]]; then
+            read -r -p "防火墙还要放行哪些端口？（如 80/tcp,443/tcp，直接回车=不额外放行）: " EXTRA_PORTS_RAW
+        fi
+        read -r -p "是否同时安装 fail2ban 防爆破？[y/N]: " choice
+        [[ "$choice" =~ ^[Yy]$ ]] && FAIL2BAN=1
     fi
 }
 
@@ -311,7 +348,7 @@ record_backup() {
 
 rollback_config() {
     local path stored
-    warn "Rolling back sshd configuration from ${BACKUP_DIR} ..."
+    warn "正在从 ${BACKUP_DIR} 回滚 sshd 配置……"
     while IFS= read -r path; do
         stored="${BACKUP_DIR}/files/${path//\//_}"
         if [[ -e "${stored}.absent" ]]; then
@@ -323,7 +360,7 @@ rollback_config() {
     if command -v systemctl >/dev/null 2>&1; then
         systemctl daemon-reload || true
     fi
-    restart_ssh || warn "Rollback restart also failed. Use your cloud console / rescue mode; backups are in ${BACKUP_DIR}."
+    restart_ssh || warn "回滚后重启也失败了。请使用云控制台/救援模式；备份在 ${BACKUP_DIR}。"
 }
 
 sshd_bin() {
@@ -367,7 +404,7 @@ restart_ssh() {
     elif command -v service >/dev/null 2>&1; then
         service ssh restart 2>/dev/null || service sshd restart
     else
-        warn "Could not detect how to restart sshd; restart it manually."
+        warn "无法检测 sshd 的重启方式，请手动重启。"
         return 1
     fi
 }
@@ -475,9 +512,9 @@ detect_old_ssh_ports() {
 
 preflight() {
     validate_username "$SSH_USER" \
-        || die "Invalid username '${SSH_USER}'. Use lowercase letters/digits/_/-, starting with a letter or _, and never 'root'."
+        || die "用户名 '${SSH_USER}' 无效。只能用小写字母/数字/_/-，以字母或 _ 开头，且不能是 root。"
     validate_port "$SSH_PORT" \
-        || die "Invalid port '${SSH_PORT}'. Choose 1024-65535 (avoid well-known ports)."
+        || die "端口 '${SSH_PORT}' 无效。请选择 1024-65535（避开常用端口）。"
 
     local cidr
     if [[ -n "$ALLOW_FROM_RAW" ]]; then
@@ -485,7 +522,7 @@ preflight() {
         IFS=',' read -r -a parts <<< "$ALLOW_FROM_RAW"
         for cidr in "${parts[@]}"; do
             [[ -n "$cidr" ]] || continue
-            validate_ip_or_cidr "$cidr" || die "Invalid --allow-from value: ${cidr} (expected IP or CIDR)."
+            validate_ip_or_cidr "$cidr" || die "--allow-from 值无效：${cidr}（应为 IP 或 CIDR）。"
             ALLOW_FROM+=("$cidr")
         done
     fi
@@ -497,7 +534,7 @@ preflight() {
         for raw in "${raw_ports[@]}"; do
             [[ -n "$raw" ]] || continue
             normalized="$(validate_allow_port "$raw")" \
-                || die "Invalid --allow-port value: ${raw} (expected e.g. 80/tcp or 53/udp)."
+                || die "--allow-port 值无效：${raw}（例如 80/tcp 或 53/udp）。"
             array_contains "$normalized" "${EXTRA_PORTS[@]+"${EXTRA_PORTS[@]}"}" \
                 || EXTRA_PORTS+=("$normalized")
         done
@@ -520,42 +557,42 @@ preflight() {
         if [[ ${#uncovered[@]} -gt 0 \
             && "$KEEP_LISTENING_PORTS" -eq 0 && "$FIREWALL_SSH_ONLY" -eq 0 ]]; then
             if [[ "$DRY_RUN" -eq 1 ]]; then
-                warn "Currently listening (would need --keep-listening-ports or --allow-port to stay reachable): ${uncovered[*]}"
+                warn "当前正在监听（需要 --keep-listening-ports 或 --allow-port 才能继续访问）： ${uncovered[*]}"
             elif is_tty; then
                 local answer
-                printf 'Detected listening services on: %s\n' "${uncovered[*]}"
-                read -r -p "Keep these ports open in the firewall? [Y/n] " answer
+                printf '检测到正在监听的服务端口：%s\n' "${uncovered[*]}"
+                read -r -p "在防火墙中保留这些端口放行吗？[Y/n] " answer
                 if [[ "$answer" =~ ^[Nn]$ ]]; then
                     FIREWALL_SSH_ONLY=1
                 else
                     KEEP_LISTENING_PORTS=1
                 fi
             else
-                die "Listening ports detected (${uncovered[*]}). Re-run with --keep-listening-ports to keep them reachable, --allow-port to list exactly what to open, or --firewall-ssh-only to allow only SSH."
+                die "检测到监听端口（${uncovered[*]}）。请加 --keep-listening-ports 保留、--allow-port 指定放行，或 --firewall-ssh-only 只放行 SSH 后重试。"
             fi
         fi
     fi
 
     if [[ "$DRY_RUN" -eq 0 && "$EUID" -ne 0 ]]; then
-        die "Run this script as root on the VPS (sudo ./harden-ssh.sh)."
+        die "请在 VPS 上以 root 运行本脚本（sudo ./harden-ssh.sh）。"
     fi
     if [[ ! -f "$SSHD_CONFIG" ]]; then
         [[ "$DRY_RUN" -eq 1 ]] \
-            && warn "${SSHD_CONFIG} not found on this machine (fine for a dry run; required on the VPS)." \
-            || die "${SSHD_CONFIG} not found. Is OpenSSH server installed?"
+            && warn "本机未找到 ${SSHD_CONFIG}（dry-run 没关系；VPS 上必须有）。" \
+            || die "未找到 ${SSHD_CONFIG}。是否已安装 OpenSSH 服务器？"
     fi
     if [[ -z "$(sshd_bin)" ]]; then
         [[ "$DRY_RUN" -eq 1 ]] \
-            && warn "sshd binary not found on this machine (fine for a dry run; required on the VPS)." \
-            || die "sshd binary not found. Install openssh-server first."
+            && warn "本机未找到 sshd 程序（dry-run 没关系；VPS 上必须有）。" \
+            || die "未找到 sshd 程序。请先安装 openssh-server。"
     fi
 
     # Existing user must be a normal user, not a system account.
     if id "$SSH_USER" >/dev/null 2>&1; then
         local uid
         uid="$(id -u "$SSH_USER")"
-        (( uid >= 1000 )) || die "User '${SSH_USER}' exists but is a system account (uid ${uid}); pick a normal username."
-        log "User '${SSH_USER}' already exists (uid ${uid}); it will be reused."
+        (( uid >= 1000 )) || die "用户 '${SSH_USER}' 已存在但属于系统账号（uid ${uid}），请换一个普通用户名。"
+        log "用户 '${SSH_USER}' 已存在（uid ${uid}），将复用该用户。"
     fi
 
     # Is the target port free (or already used by sshd)?
@@ -564,9 +601,9 @@ preflight() {
         listeners="$(ss -H -ltnp "sport = :${SSH_PORT}" 2>/dev/null || true)"
         if [[ -n "$listeners" ]] && ! grep -q 'sshd' <<< "$listeners"; then
             if [[ "$EUID" -eq 0 ]]; then
-                die "Port ${SSH_PORT} is already used by another process: ${listeners}"
+                die "端口 ${SSH_PORT} 已被其它进程占用：${listeners}"
             else
-                warn "Port ${SSH_PORT} appears to be in use; re-check as root."
+                warn "端口 ${SSH_PORT} 似乎已被占用，请以 root 重新检查。"
             fi
         fi
     fi
@@ -574,40 +611,40 @@ preflight() {
     # SELinux: sshd may only bind ports labelled ssh_port_t.
     if command -v getenforce >/dev/null 2>&1 && [[ "$(getenforce)" == "Enforcing" ]]; then
         command -v semanage >/dev/null 2>&1 \
-            || die "SELinux is enforcing but 'semanage' is missing. Install policycoreutils-python-utils first, or sshd may fail to bind port ${SSH_PORT}."
+            || die "SELinux 为 Enforcing 模式但缺少 semanage。请先安装 policycoreutils-python-utils，否则 sshd 可能无法绑定端口 ${SSH_PORT}。"
     fi
 
     if [[ -n "${SSH_CONNECTION:-}" ]]; then
         local client_ip server_port
         client_ip="$(awk '{print $1}' <<< "$SSH_CONNECTION")"
         server_port="$(awk '{print $4}' <<< "$SSH_CONNECTION")"
-        log "You are connected from ${client_ip} to port ${server_port}. This session stays up; test the new login in a second terminal before closing it."
+        log "你当前从 ${client_ip} 连接到端口 ${server_port}。当前会话不会断开；请先在第二个终端测试新登录，再关闭它。"
         if [[ ${#ALLOW_FROM[@]} -gt 0 ]]; then
-            warn "Make sure ${client_ip} is covered by --allow-from (${ALLOW_FROM[*]}), or you will lock yourself out."
+            warn "请确认 ${client_ip} 在 --allow-from（${ALLOW_FROM[*]}）范围内，否则会把自己锁在外面。"
         fi
     fi
 
     if grep -RqsE '^[[:space:]]*Match[[:space:]]' "$SSHD_CONFIG" "$SSHD_DROPIN_DIR" 2>/dev/null; then
-        warn "Existing 'Match' blocks found in sshd config; they can override these settings. The effective-config check at the end will catch that for user '${SSH_USER}'."
+        warn "sshd 配置中存在 Match 块，可能覆盖这些设置。最后的实际生效配置检查会针对用户 '${SSH_USER}' 验证。"
     fi
 }
 
 firewall_plan_line() {
     if [[ "$FIREWALL" -eq 0 ]]; then
-        printf 'skipped (--no-firewall)\n'
+        printf '跳过（--no-firewall）\n'
         return 0
     fi
     local backend="${FIREWALL_BACKEND:-ufw/firewalld}"
     local extra=""
     if [[ "$KEEP_LISTENING_PORTS" -eq 1 && ${#DETECTED_PORTS[@]} -gt 0 ]]; then
-        extra="keep listening: ${DETECTED_PORTS[*]}"
+        extra="保留监听端口： ${DETECTED_PORTS[*]}"
     fi
     if [[ ${#EXTRA_PORTS[@]} -gt 0 ]]; then
         [[ -n "$extra" ]] && extra+="; "
-        extra+="also allow: ${EXTRA_PORTS[*]}"
+        extra+="额外放行： ${EXTRA_PORTS[*]}"
     fi
-    [[ -n "$extra" ]] || extra="no other inbound ports"
-    printf '%s, default-deny incoming; allow %s/tcp for SSH (%s); old SSH port(s) %s kept until new login is confirmed\n' \
+    [[ -n "$extra" ]] || extra="无其它入站端口"
+    printf '%s，默认拒绝入站；放行 SSH 的 %s/tcp（%s）；旧 SSH 端口 %s 保留到确认新登录为止\n' \
         "$backend" "$SSH_PORT" "$extra" "${OLD_SSH_PORTS[*]:-none}"
 }
 
@@ -622,25 +659,25 @@ print_plan() {
     fi
     cat <<EOF
 
-Plan:
-  Admin user        : ${SSH_USER} (sudo mode: ${SUDO_MODE})
-  SSH port          : ${SSH_PORT}
-  Root SSH login    : PermitRootLogin ${ROOT_MODE}
-  Password login    : disabled (public key only)
-  AllowUsers        : ${allow_users}
-  Public keys       : ${#PUBKEYS[@]} key(s)
-  fail2ban          : $([[ "$FAIL2BAN" -eq 1 ]] && echo yes || echo no)
-  Firewall          : $(firewall_plan_line)
+执行计划：
+  管理员用户        : ${SSH_USER}（sudo 模式：${SUDO_MODE}）
+  SSH 端口          : ${SSH_PORT}
+  root 登录         : PermitRootLogin ${ROOT_MODE}
+  密码登录          : 已禁用（仅公钥登录）
+  允许登录用户      : ${allow_users}
+  公钥数量          : ${#PUBKEYS[@]} 把
+  fail2ban          : $([[ "$FAIL2BAN" -eq 1 ]] && echo 是 || echo 否)
+  防火墙            : $(firewall_plan_line)
 
 EOF
 }
 
 confirm() {
     [[ "$ASSUME_YES" -eq 1 || "$DRY_RUN" -eq 1 ]] && return 0
-    is_tty || die "No terminal for confirmation; re-run with --yes if you have reviewed the plan."
+    is_tty || die "没有终端可供确认；确认计划无误后请加 --yes 重试。"
     local answer
-    read -r -p "Proceed? Keep this session open until the new login is tested. [y/N] " answer
-    [[ "$answer" =~ ^[Yy]$ ]] || die "Aborted by user."
+    read -r -p "确认执行吗？新登录测试成功前请保持当前会话打开。[y/N] " answer
+    [[ "$answer" =~ ^[Yy]$ ]] || die "用户已取消。"
 }
 
 # --------------------------------------------------------------------- user
@@ -650,14 +687,14 @@ setup_user() {
     [[ -x /bin/bash ]] && shell="/bin/bash"
 
     if ! id "$SSH_USER" >/dev/null 2>&1; then
-        log "Creating user '${SSH_USER}' ..."
+        log "正在创建用户 '${SSH_USER}'……"
         useradd --create-home --shell "$shell" "$SSH_USER"
     else
         local current_shell
         current_shell="$(getent passwd "$SSH_USER" | cut -d: -f7)"
         case "$current_shell" in
             */nologin|*/false|"")
-                log "User shell is '${current_shell:-none}'; changing to ${shell}."
+                log "用户 shell 为 '${current_shell:-无}'，改为 ${shell}。"
                 usermod --shell "$shell" "$SSH_USER"
                 ;;
         esac
@@ -672,11 +709,11 @@ setup_user() {
             case "$shadow_field" in
                 ""|"!"|"!!"|"*")
                     if is_tty; then
-                        log "Set a strong password for '${SSH_USER}'. It is ONLY for sudo on the server; SSH password login remains disabled."
+                        log "请为 '${SSH_USER}' 设置一个强密码。它仅用于服务器上的 sudo；SSH 密码登录仍然关闭。"
                         passwd "$SSH_USER" \
-                            || die "Password was not set; aborting before touching sshd. Re-run the script to try again."
+                            || die "密码未设置成功；在修改 sshd 前已中止。请重新运行脚本重试。"
                     else
-                        die "User '${SSH_USER}' has no password and there is no terminal to set one. Set it first (passwd ${SSH_USER}), or pass --passwordless-sudo / --no-sudo."
+                        die "用户 '${SSH_USER}' 没有密码且无终端可设置。请先执行 passwd ${SSH_USER}，或使用 --passwordless-sudo / --no-sudo。"
                     fi
                     ;;
             esac
@@ -695,12 +732,12 @@ setup_user() {
     [[ "$SUDO_MODE" == "none" ]] && return 0
 
     if ! command -v sudo >/dev/null 2>&1; then
-        log "Installing sudo ..."
-        install_package sudo || die "Could not install sudo. Install it manually, or re-run with --no-sudo."
+        log "正在安装 sudo……"
+        install_package sudo || die "sudo 安装失败。请手动安装，或加 --no-sudo 重试。"
     fi
 
     if [[ "$SUDO_MODE" == "nopasswd" ]]; then
-        warn "Passwordless sudo enabled: anyone who steals the SSH private key gets root immediately."
+        warn "已启用 sudo 免密：任何人偷到 SSH 私钥即可直接获得 root。"
         write_sudoers "${SSH_USER} ALL=(ALL:ALL) NOPASSWD: ALL"
         return 0
     fi
@@ -713,7 +750,7 @@ setup_user() {
     fi
     if [[ -n "$group" ]]; then
         usermod --append --groups "$group" "$SSH_USER"
-        log "Added '${SSH_USER}' to the '${group}' group."
+        log "已将 '${SSH_USER}' 加入 '${group}' 组。"
     else
         write_sudoers "${SSH_USER} ALL=(ALL:ALL) ALL"
     fi
@@ -725,18 +762,18 @@ write_sudoers() {
     tmp="$(mktemp)"
     printf '%s\n' "$line" > "$tmp"
     if command -v visudo >/dev/null 2>&1; then
-        visudo -cf "$tmp" >/dev/null || { rm -f "$tmp"; die "Generated sudoers entry failed validation."; }
+        visudo -cf "$tmp" >/dev/null || { rm -f "$tmp"; die "生成的 sudoers 条目未通过校验。"; }
     fi
     install -o root -g root -m 0440 "$tmp" "$file"
     rm -f "$tmp"
-    log "Wrote ${file}."
+    log "已写入 ${file}。"
 }
 
 install_pubkeys() {
     local home_dir primary_group ssh_dir auth_file key blob
     home_dir="$(getent passwd "$SSH_USER" | cut -d: -f6)"
     primary_group="$(id -gn "$SSH_USER")"
-    [[ -n "$home_dir" && "$home_dir" != "/" ]] || die "Could not determine home directory for '${SSH_USER}'."
+    [[ -n "$home_dir" && "$home_dir" != "/" ]] || die "无法确定用户 '${SSH_USER}' 的家目录。"
     ssh_dir="${home_dir}/.ssh"
     auth_file="${ssh_dir}/authorized_keys"
 
@@ -750,10 +787,10 @@ install_pubkeys() {
     for key in "${PUBKEYS[@]}"; do
         blob="$(awk '{print $2}' <<< "$key")"
         if awk -v b="$blob" '$2 == b {found=1} END {exit !found}' "$auth_file"; then
-            log "Public key already present in authorized_keys; skipping."
+            log "公钥已存在于 authorized_keys，跳过。"
         else
             printf '%s\n' "$key" >> "$auth_file"
-            log "Added public key to ${auth_file}."
+            log "已将公钥添加到 ${auth_file}。"
         fi
     done
     chown "${SSH_USER}:${primary_group}" "$auth_file"
@@ -779,8 +816,8 @@ firewall_extra_ports() {
 
 setup_firewall_ufw() {
     if ! command -v ufw >/dev/null 2>&1; then
-        log "Installing ufw ..."
-        install_package ufw || die "Could not install ufw. Install it manually, or re-run with --no-firewall and manage nftables/iptables yourself."
+        log "正在安装 ufw……"
+        install_package ufw || die "ufw 安装失败。请手动安装，或加 --no-firewall 自行管理 nftables/iptables。"
     fi
 
     # Existing rules are kept (no 'ufw reset'); we only tighten defaults
@@ -795,44 +832,44 @@ setup_firewall_ufw() {
             ufw allow from "$cidr" to any port "$SSH_PORT" proto tcp \
                 comment 'SSH (hardened)' >/dev/null
         done
-        log "ufw: allowed ${SSH_PORT}/tcp only from ${ALLOW_FROM[*]}."
+        log "ufw：仅允许 ${ALLOW_FROM[*]} 访问 ${SSH_PORT}/tcp。"
     else
         ufw allow "${SSH_PORT}/tcp" comment 'SSH (hardened)' >/dev/null
-        log "ufw: allowed ${SSH_PORT}/tcp."
+        log "ufw：已放行 ${SSH_PORT}/tcp。"
     fi
 
     local entry old
     while read -r entry; do
         [[ -n "$entry" ]] || continue
         ufw allow "$entry" comment 'kept by harden-ssh' >/dev/null
-        log "ufw: allowed ${entry}."
+        log "ufw：已放行 ${entry}。"
     done < <(firewall_extra_ports)
 
     for old in "${OLD_SSH_PORTS[@]+"${OLD_SSH_PORTS[@]}"}"; do
         ufw allow "${old}/tcp" comment 'SSH old port (temporary)' >/dev/null
     done
     if [[ ${#OLD_SSH_PORTS[@]} -gt 0 ]]; then
-        log "ufw: old SSH port(s) ${OLD_SSH_PORTS[*]} kept open until the new login is confirmed."
+        log "ufw：旧 SSH 端口 ${OLD_SSH_PORTS[*]} 保留放行，直到确认新登录成功。"
     fi
 
     ufw --force enable >/dev/null
-    log "ufw enabled (default deny incoming, allow outgoing)."
+    log "ufw 已启用（默认拒绝入站、允许出站）。"
     if [[ -r /etc/default/ufw ]] && grep -qiE '^IPV6=no' /etc/default/ufw; then
-        warn "ufw IPv6 management is disabled (/etc/default/ufw: IPV6=no); IPv6 traffic may not be filtered."
+        warn "ufw 的 IPv6 管理已禁用（/etc/default/ufw: IPV6=no），IPv6 流量可能未被过滤。"
     fi
 }
 
 setup_firewall_firewalld() {
     if ! command -v firewall-cmd >/dev/null 2>&1; then
-        log "Installing firewalld ..."
-        install_package firewalld || die "Could not install firewalld. Install it manually, or re-run with --no-firewall and manage nftables/iptables yourself."
+        log "正在安装 firewalld……"
+        install_package firewalld || die "firewalld 安装失败。请手动安装，或加 --no-firewall 自行管理 nftables/iptables。"
     fi
     if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
         systemctl enable --now firewalld >/dev/null 2>&1 \
-            || die "Could not start firewalld. Check: systemctl status firewalld"
+            || die "firewalld 启动失败。检查：systemctl status firewalld"
     fi
     [[ "$(firewall-cmd --state 2>/dev/null || true)" == "running" ]] \
-        || die "firewalld is not running; start it or re-run with --no-firewall."
+        || die "firewalld 未运行；请先启动它，或加 --no-firewall 重试。"
 
     local zone
     zone="$(firewall-cmd --get-default-zone)"
@@ -847,34 +884,34 @@ setup_firewall_firewalld() {
             firewall-cmd --permanent --zone="$zone" \
                 --add-rich-rule="rule family=\"${family}\" source address=\"${cidr}\" port port=\"${SSH_PORT}\" protocol=\"tcp\" accept" >/dev/null
         done
-        log "firewalld: allowed ${SSH_PORT}/tcp only from ${ALLOW_FROM[*]} (zone ${zone})."
+        log "firewalld：仅允许 ${ALLOW_FROM[*]} 访问 ${SSH_PORT}/tcp（zone ${zone}）。"
     else
         firewall-cmd --permanent --zone="$zone" --add-port="${SSH_PORT}/tcp" >/dev/null
-        log "firewalld: allowed ${SSH_PORT}/tcp (zone ${zone})."
+        log "firewalld：已放行 ${SSH_PORT}/tcp（zone ${zone}）。"
     fi
 
     local entry old
     while read -r entry; do
         [[ -n "$entry" ]] || continue
         firewall-cmd --permanent --zone="$zone" --add-port="$entry" >/dev/null
-        log "firewalld: allowed ${entry}."
+        log "firewalld：已放行 ${entry}。"
     done < <(firewall_extra_ports)
 
     for old in "${OLD_SSH_PORTS[@]+"${OLD_SSH_PORTS[@]}"}"; do
         firewall-cmd --permanent --zone="$zone" --add-port="${old}/tcp" >/dev/null
     done
     if [[ ${#OLD_SSH_PORTS[@]} -gt 0 ]]; then
-        log "firewalld: old SSH port(s) ${OLD_SSH_PORTS[*]} kept open until the new login is confirmed."
+        log "firewalld：旧 SSH 端口 ${OLD_SSH_PORTS[*]} 保留放行，直到确认新登录成功。"
     fi
 
     firewall-cmd --reload >/dev/null
-    log "firewalld enabled (zone ${zone}, default target DROP)."
-    warn "Note: firewalld's default zone may also allow services such as 'ssh' (port 22) or 'dhcpv6-client'. Existing services were kept; review with: firewall-cmd --zone=${zone} --list-all"
+    log "firewalld 已启用（zone ${zone}，默认 DROP）。"
+    warn "注意：firewalld 默认 zone 可能还放行 ssh（22）或 dhcpv6-client 等服务。已有服务已保留；检查命令：firewall-cmd --zone=${zone} --list-all"
 }
 
 setup_firewall() {
     if [[ "$FIREWALL" -eq 0 ]]; then
-        warn "Firewall step skipped; make sure ${SSH_PORT}/tcp is reachable and other ports are filtered (host firewall + cloud security group)."
+        warn "已跳过防火墙步骤；请确保 ${SSH_PORT}/tcp 可达且其它端口已被过滤（主机防火墙 + 云安全组）。"
         return 0
     fi
     detect_firewall_backend
@@ -882,10 +919,10 @@ setup_firewall() {
         ufw)       setup_firewall_ufw ;;
         firewalld) setup_firewall_firewalld ;;
         *)
-            die "Could not determine a firewall backend (ufw/firewalld) for this distro. Install one of them, or re-run with --no-firewall and manage nftables/iptables yourself."
+            die "无法确定该发行版的防火墙后端（ufw/firewalld）。请安装其中之一，或加 --no-firewall 自行管理 nftables/iptables。"
             ;;
     esac
-    warn "Reminder: the cloud security group is a separate layer - open ${SSH_PORT}/tcp there too, and close the old SSH port there after testing."
+    warn "提醒：云安全组是另一层——也要在安全组放行 ${SSH_PORT}/tcp，测试成功后在安全组关闭旧 SSH 端口。"
 }
 
 # Remove one old SSH port from whichever firewall is active.
@@ -897,7 +934,7 @@ remove_old_ssh_port() {
         if [[ "$port" == "22" ]]; then
             ufw --force delete allow OpenSSH >/dev/null 2>&1 || true
         fi
-        log "ufw: removed allow rule for ${port}/tcp (if it existed)."
+        log "ufw：已删除 ${port}/tcp 的放行规则（如存在）。"
         removed=1
     fi
     if command -v firewall-cmd >/dev/null 2>&1 \
@@ -909,11 +946,11 @@ remove_old_ssh_port() {
             firewall-cmd --permanent --zone="$zone" --remove-service=ssh >/dev/null 2>&1 || true
         fi
         firewall-cmd --reload >/dev/null
-        log "firewalld: removed ${port}/tcp and the 'ssh' service from zone ${zone} (if present)."
+        log "firewalld：已从 zone ${zone} 删除 ${port}/tcp 和 ssh 服务（如存在）。"
         removed=1
     fi
     [[ "$removed" -eq 1 ]] \
-        || die "No active ufw/firewalld found, so there was nothing to remove. Check your cloud security group instead."
+        || die "未找到正在运行的 ufw/firewalld，无规则可删除。请检查云安全组。"
 }
 
 # After sshd is verified on the new port, let the user test the login in a
@@ -923,15 +960,15 @@ maybe_close_old_ports() {
     [[ ${#OLD_SSH_PORTS[@]} -gt 0 ]] || return 0
     if is_tty; then
         local answer
-        printf '\nNow open a SECOND terminal (keep this session open) and test:\n'
-        printf '    ssh -p %s %s@<server-ip>\n' "$SSH_PORT" "$SSH_USER"
-        read -r -p "Did the new login work? Press Enter to close old SSH port(s) ${OLD_SSH_PORTS[*]} in the firewall, or type s to keep them for now: " answer
+        printf '\n现在打开第二个终端（保持当前会话打开）测试新登录：\n'
+        printf '    ssh -p %s %s@<服务器IP>\n' "$SSH_PORT" "$SSH_USER"
+        read -r -p "新登录成功了吗？按回车关闭防火墙中的旧 SSH 端口 ${OLD_SSH_PORTS[*]}，输入 s 暂时保留：" answer
         if [[ "$answer" =~ ^[SsNn]$ ]]; then
-            warn "Old SSH port(s) left open in the firewall. Close them later with: sudo ./harden-ssh.sh --close-old-ssh-port"
+            warn "旧 SSH 端口仍在防火墙中放行。稍后关闭：sudo ./harden-ssh.sh --close-old-ssh-port"
             return 0
         fi
     else
-        warn "Old SSH port(s) ${OLD_SSH_PORTS[*]} left open in the firewall. After testing the new login, close them with: sudo ./harden-ssh.sh --close-old-ssh-port"
+        warn "旧 SSH 端口 ${OLD_SSH_PORTS[*]} 仍在防火墙中放行。测试新登录成功后关闭：sudo ./harden-ssh.sh --close-old-ssh-port"
         return 0
     fi
     local old
@@ -939,23 +976,24 @@ maybe_close_old_ports() {
         remove_old_ssh_port "$old"
     done
     OLD_PORTS_CLOSED=1
-    log "Old SSH port(s) closed in the firewall. Remember to close them in the cloud security group too."
+    log "旧 SSH 端口已在防火墙中关闭。记得也在云安全组中关闭。"
 }
 
 label_selinux_port() {
     command -v getenforce >/dev/null 2>&1 || return 0
     [[ "$(getenforce)" == "Enforcing" ]] || return 0
     if semanage port -l 2>/dev/null | grep -E '^ssh_port_t[[:space:]]+tcp[[:space:]]' | grep -qw "$SSH_PORT"; then
-        log "SELinux: port ${SSH_PORT} already labelled ssh_port_t."
+        log "SELinux：端口 ${SSH_PORT} 已标记为 ssh_port_t。"
         return 0
     fi
     semanage port -a -t ssh_port_t -p tcp "$SSH_PORT" 2>/dev/null \
         || semanage port -m -t ssh_port_t -p tcp "$SSH_PORT" \
-        || die "Failed to label port ${SSH_PORT} for SELinux."
-    log "SELinux: labelled ${SSH_PORT}/tcp as ssh_port_t."
+        || die "SELinux 端口 ${SSH_PORT} 标记失败。"
+    log "SELinux：已将 ${SSH_PORT}/tcp 标记为 ssh_port_t。"
 }
 
-write_sshd_config() {
+# Ensure our drop-in is read first and no other Port directive remains.
+ensure_include_and_comment_ports() {
     mkdir -p "$SSHD_DROPIN_DIR"
     record_backup "$SSHD_CONFIG"
     record_backup "$SSHD_DROPIN"
@@ -981,9 +1019,13 @@ write_sshd_config() {
         if grep -qE '^[[:space:]]*Port[[:space:]]+[0-9]+' "$file"; then
             record_backup "$file"
             sed -i -E 's/^([[:space:]]*Port[[:space:]]+[0-9]+.*)$/# disabled by harden-ssh: \1/' "$file"
-            log "Commented out old Port directive in ${file}."
+            log "已注释 ${file} 中的旧 Port 指令。"
         fi
     done
+}
+
+write_sshd_config() {
+    ensure_include_and_comment_ports
 
     local allow_users="$SSH_USER" cidr
     if [[ ${#ALLOW_FROM[@]} -gt 0 ]]; then
@@ -994,6 +1036,7 @@ write_sshd_config() {
         allow_users="${allow_users% }"
     fi
 
+    local tmp
     tmp="$(mktemp)"
     cat > "$tmp" <<EOF
 # Managed by harden-ssh.sh - edit with care, then run: sshd -t
@@ -1033,7 +1076,7 @@ EOF
     install -o root -g root -m 0644 "$tmp" "$SSHD_DROPIN"
     rm -f "$tmp"
     CONFIG_CHANGED=1
-    log "Wrote ${SSHD_DROPIN}."
+    log "已写入 ${SSHD_DROPIN}。"
 }
 
 configure_socket_activation() {
@@ -1043,6 +1086,7 @@ configure_socket_activation() {
     local override="${override_dir}/override.conf"
     mkdir -p "$override_dir"
     record_backup "$override"
+    local tmp
     local tmp
     tmp="$(mktemp)"
     cat > "$tmp" <<EOF
@@ -1054,7 +1098,7 @@ EOF
     install -o root -g root -m 0644 "$tmp" "$override"
     rm -f "$tmp"
     CONFIG_CHANGED=1
-    log "Configured ${SOCKET_UNIT} to listen on port ${SSH_PORT} (${override})."
+    log "已配置 ${SOCKET_UNIT} 监听端口 ${SSH_PORT}（${override}）。"
 }
 
 validate_sshd() {
@@ -1078,7 +1122,7 @@ verify_effective() {
     check() {
         local key="$1" expected="$2"
         if ! grep -qix "${key} ${expected}" <<< "$effective"; then
-            warn "Effective config mismatch: expected '${key} ${expected}', got: $(grep -i "^${key} " <<< "$effective" || echo '<missing>')"
+            warn "实际生效配置不符：期望 '${key} ${expected}'，实际： $(grep -i "^${key} " <<< "$effective" || echo '<缺失>')"
             ok=0
         fi
     }
@@ -1089,7 +1133,7 @@ verify_effective() {
     check kbdinteractiveauthentication no
     check authenticationmethods publickey
     if ! grep -qiE "^allowusers .*\\b${SSH_USER}\\b" <<< "$effective"; then
-        warn "Effective config mismatch: AllowUsers does not contain ${SSH_USER}."
+        warn "实际生效配置不符：AllowUsers 不包含 ${SSH_USER}。"
         ok=0
     fi
     [[ "$ok" -eq 1 ]]
@@ -1098,13 +1142,13 @@ verify_effective() {
 verify_listening() {
     command -v ss >/dev/null 2>&1 || return 0
     if [[ -z "$(ss -H -ltn "sport = :${SSH_PORT}" 2>/dev/null)" ]]; then
-        warn "Nothing is listening on port ${SSH_PORT} after the restart."
+        warn "重启后端口 ${SSH_PORT} 无进程监听。"
         return 1
     fi
-    log "sshd is listening on port ${SSH_PORT}."
+    log "sshd 正在监听端口 ${SSH_PORT}。"
     if [[ "$SSH_PORT" != "22" ]] \
         && ss -H -ltnp "sport = :22" 2>/dev/null | grep -q 'sshd'; then
-        warn "Something (sshd) is STILL listening on port 22. Check for a second sshd instance or an enabled ssh.service alongside ssh.socket, and close port 22 in the security group once the new login works."
+        warn "仍有 sshd 在监听 22 端口。请检查是否有第二个 sshd 实例，或 ssh.service 与 ssh.socket 同时启用；新登录成功后在安全组关闭 22。"
     fi
     return 0
 }
@@ -1112,14 +1156,15 @@ verify_listening() {
 setup_fail2ban() {
     [[ "$FAIL2BAN" -eq 1 ]] || return 0
     if ! command -v fail2ban-client >/dev/null 2>&1; then
-        log "Installing fail2ban ..."
+        log "正在安装 fail2ban……"
         if ! install_package fail2ban; then
-            warn "fail2ban installation failed (on RHEL-family it may need EPEL). SSH hardening itself is unaffected."
+            warn "fail2ban 安装失败（RHEL 系可能需要 EPEL）。不影响 SSH 加固本身。"
             return 0
         fi
     fi
     mkdir -p /etc/fail2ban/jail.d
     local jail="/etc/fail2ban/jail.d/sshd-hardening.local" tmp
+    local tmp
     tmp="$(mktemp)"
     cat > "$tmp" <<EOF
 # Managed by harden-ssh.sh
@@ -1135,14 +1180,309 @@ EOF
     if fail2ban-client -t >/dev/null 2>&1; then
         if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
             systemctl enable fail2ban >/dev/null 2>&1 || true
-            systemctl restart fail2ban || warn "fail2ban restart failed; check: systemctl status fail2ban"
+            systemctl restart fail2ban || warn "fail2ban 重启失败；检查：systemctl status fail2ban"
         else
-            service fail2ban restart || warn "fail2ban restart failed."
+            service fail2ban restart || warn "fail2ban 重启失败。"
         fi
-        log "fail2ban configured for sshd on port ${SSH_PORT} (3 failures / 10 min -> 1 h ban)."
+        log "fail2ban 已配置 sshd 端口 ${SSH_PORT}（10 分钟失败 3 次封禁 1 小时）。"
     else
-        warn "fail2ban config test failed; left ${jail} in place for inspection. Run: fail2ban-client -t"
+        warn "fail2ban 配置测试失败；已保留 ${jail} 供检查。运行：fail2ban-client -t"
     fi
+}
+
+# ---------------------------------------------------------- 中文交互菜单
+
+init_backup_dir() {
+    BACKUP_DIR="/root/.ssh-hardening-backups/$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "${BACKUP_DIR}/files"
+    chmod 0700 "/root/.ssh-hardening-backups" "$BACKUP_DIR"
+    : > "${BACKUP_DIR}/manifest"
+    log "备份保存在 ${BACKUP_DIR}。"
+}
+
+require_root() {
+    [[ "$EUID" -eq 0 ]] || die "此操作需要 root 权限，请用 sudo 运行：sudo ./harden-ssh.sh"
+}
+
+# 当前 sshd 实际监听的第一个端口（检测不到时输出空）。
+current_ssh_port() {
+    local bin
+    bin="$(sshd_bin)"
+    [[ -n "$bin" ]] || return 0
+    "$bin" -T 2>/dev/null | awk 'tolower($1)=="port" {print $2; exit}'
+}
+
+menu_show_status() {
+    printf '\n========== 当前 SSH 状态 ==========\n'
+    local bin effective key value
+    bin="$(sshd_bin)"
+    if [[ -z "$bin" || ! -f "$SSHD_CONFIG" ]]; then
+        warn "未检测到 OpenSSH 服务器（sshd 或 ${SSHD_CONFIG} 不存在）。"
+    else
+        effective="$("$bin" -T 2>/dev/null || true)"
+        if [[ -z "$effective" ]]; then
+            warn "无法读取 sshd 实际生效配置（可能需要 root 权限，或配置有误）。"
+        else
+            for key in port permitrootlogin pubkeyauthentication \
+                       passwordauthentication kbdinteractiveauthentication \
+                       authenticationmethods allowusers maxauthtries; do
+                value="$(awk -v k="$key" 'tolower($1)==k {sub(/^[^ ]+ /,""); print; exit}' <<< "$effective")"
+                printf '  %-28s %s\n' "$key" "${value:-（未设置）}"
+            done
+        fi
+    fi
+    if [[ -f "$SSHD_DROPIN" ]]; then
+        printf '  加固配置文件：%s（存在）\n' "$SSHD_DROPIN"
+    else
+        printf '  加固配置文件：不存在（尚未运行一键加固）\n'
+    fi
+    if command -v ufw >/dev/null 2>&1 \
+        && ufw status 2>/dev/null | grep -qi '^Status: active'; then
+        printf '  防火墙：ufw（已启用）\n'
+    elif command -v firewall-cmd >/dev/null 2>&1 \
+        && [[ "$(firewall-cmd --state 2>/dev/null || true)" == "running" ]]; then
+        printf '  防火墙：firewalld（运行中，默认 zone：%s）\n' \
+            "$(firewall-cmd --get-default-zone 2>/dev/null || echo 未知)"
+    elif command -v ufw >/dev/null 2>&1 || command -v firewall-cmd >/dev/null 2>&1; then
+        printf '  防火墙：已安装但未启用\n'
+    else
+        printf '  防火墙：未安装 ufw/firewalld\n'
+    fi
+    if command -v ss >/dev/null 2>&1; then
+        printf '  sshd 监听情况：\n'
+        ss -H -ltnp 2>/dev/null | grep -E 'sshd' | sed 's/^/    /' \
+            || printf '    （未检测到 sshd 监听，或需要 root 权限查看）\n'
+    fi
+    printf '==================================\n'
+}
+
+menu_add_user() {
+    require_root
+    printf '\n--- 添加管理员用户 ---\n'
+    while true; do
+        read -r -p "请输入用户名（不能是 root）: " SSH_USER
+        validate_username "$SSH_USER" && break
+        warn "用户名无效：只能用小写字母/数字/_/-，以字母或 _ 开头，且不能是 root。"
+    done
+    if id "$SSH_USER" >/dev/null 2>&1; then
+        local uid
+        uid="$(id -u "$SSH_USER")"
+        (( uid >= 1000 )) || die "用户 '${SSH_USER}' 是系统账号（uid ${uid}），请换一个用户名。"
+        log "用户 '${SSH_USER}' 已存在，将复用并确认 sudo 权限。"
+    fi
+    local choice
+    printf 'sudo 权限方式：\n'
+    printf '  1) sudo 需要密码（推荐）\n'
+    printf '  2) sudo 免密（私钥泄露即等于 root）\n'
+    printf '  3) 不给 sudo 权限\n'
+    read -r -p "请选择 [1/2/3，默认 1]: " choice
+    case "$choice" in
+        2) SUDO_MODE="nopasswd" ;;
+        3) SUDO_MODE="none" ;;
+        *) SUDO_MODE="password" ;;
+    esac
+    setup_user
+    log "用户 '${SSH_USER}' 已就绪。下一步可在菜单中为该用户添加公钥。"
+}
+
+menu_add_pubkey() {
+    require_root
+    printf '\n--- 添加公钥 ---\n'
+    while true; do
+        read -r -p "请输入要添加公钥的用户名: " SSH_USER
+        validate_username "$SSH_USER" && break
+        warn "用户名无效：只能用小写字母/数字/_/-，以字母或 _ 开头，且不能是 root。"
+    done
+    if ! id "$SSH_USER" >/dev/null 2>&1; then
+        local answer
+        read -r -p "用户 '${SSH_USER}' 不存在，是否创建该用户？[Y/n]: " answer
+        [[ "$answer" =~ ^[Nn]$ ]] && die "已取消。"
+        SUDO_MODE="password"
+        setup_user
+    fi
+    local choice
+    printf '添加公钥的方式：\n'
+    printf '  1) 粘贴公钥内容（推荐）\n'
+    printf '  2) 指定公钥文件路径\n'
+    read -r -p "请选择 [1/2，默认 1]: " choice
+    if [[ "$choice" == "2" ]]; then
+        read -r -p "请输入公钥文件路径: " PUBKEY_FILE
+    else
+        printf '请粘贴公钥内容（例如 ~/.ssh/id_ed25519.pub 的内容，切勿粘贴私钥）:\n'
+        IFS= read -r PUBKEY_INPUT
+    fi
+    collect_pubkeys
+    init_backup_dir
+    install_pubkeys
+    local port
+    port="$(current_ssh_port)"
+    log "公钥添加完成。测试登录：ssh -p ${port:-22} ${SSH_USER}@<服务器IP>"
+}
+
+menu_change_port() {
+    require_root
+    printf '\n--- 修改 SSH 登录端口 ---\n'
+    local current suggested input answer
+    current="$(current_ssh_port)"
+    [[ -n "$current" ]] && printf '当前 SSH 端口：%s\n' "$current"
+    suggested=$((20000 + RANDOM % 40000))
+    while true; do
+        read -r -p "请输入新的 SSH 端口 [${suggested}]: " input
+        SSH_PORT="${input:-$suggested}"
+        validate_port "$SSH_PORT" || { warn "端口无效：请选择 1024-65535。"; continue; }
+        [[ "$SSH_PORT" != "$current" ]] || { warn "新端口与当前端口相同。"; continue; }
+        break
+    done
+    if command -v ss >/dev/null 2>&1; then
+        local listeners
+        listeners="$(ss -H -ltnp "sport = :${SSH_PORT}" 2>/dev/null || true)"
+        if [[ -n "$listeners" ]] && ! grep -q 'sshd' <<< "$listeners"; then
+            die "端口 ${SSH_PORT} 已被其它进程占用：${listeners}"
+        fi
+    fi
+    read -r -p "是否同步配置防火墙（放行新端口，确认新登录后再关旧端口）？[Y/n]: " answer
+    [[ "$answer" =~ ^[Nn]$ ]] && FIREWALL=0
+    read -r -p "确认将 SSH 端口改为 ${SSH_PORT}？保持当前会话打开，测试成功前不要关闭。[y/N]: " answer
+    [[ "$answer" =~ ^[Yy]$ ]] || die "已取消。"
+
+    detect_old_ssh_ports
+    init_backup_dir
+    setup_firewall
+    label_selinux_port
+    ensure_include_and_comment_ports
+    if [[ -f "$SSHD_DROPIN" ]] && grep -qE '^[[:space:]]*Port[[:space:]]+[0-9]+' "$SSHD_DROPIN"; then
+        sed -i -E "s/^[[:space:]]*Port[[:space:]]+[0-9]+.*/Port ${SSH_PORT}/" "$SSHD_DROPIN"
+    elif [[ -f "$SSHD_DROPIN" ]]; then
+        printf '\nPort %s\n' "$SSH_PORT" >> "$SSHD_DROPIN"
+    else
+        warn "尚未运行一键加固，本次仅修改端口，不改变认证方式。建议之后运行菜单 1 完成完整加固。"
+        printf '# 由 harden-ssh.sh 菜单写入：仅修改端口\nPort %s\n' "$SSH_PORT" > "$SSHD_DROPIN"
+        chmod 0644 "$SSHD_DROPIN"
+    fi
+    CONFIG_CHANGED=1
+    configure_socket_activation
+    if ! validate_sshd; then
+        rollback_config
+        die "sshd 配置校验失败，已恢复原配置。"
+    fi
+    if ! restart_ssh; then
+        rollback_config
+        die "sshd 重启失败，已恢复原配置。检查：journalctl -u ssh -u sshd --no-pager -n 50"
+    fi
+    if [[ "$(current_ssh_port)" != "$SSH_PORT" ]] || ! verify_listening; then
+        rollback_config
+        die "sshd 未在新端口 ${SSH_PORT} 监听，已恢复原配置。"
+    fi
+    log "SSH 端口已改为 ${SSH_PORT}。"
+    # 从已有加固配置中取 AllowUsers 的第一个用户，用于测试命令提示。
+    if [[ -f "$SSHD_DROPIN" ]]; then
+        SSH_USER="$(awk 'tolower($1)=="allowusers" {print $2; exit}' "$SSHD_DROPIN" | cut -d@ -f1)"
+    fi
+    [[ -n "$SSH_USER" ]] || SSH_USER="<用户名>"
+    maybe_close_old_ports
+    warn "记得在云安全组放行 ${SSH_PORT}/tcp，并在测试成功后关闭旧端口。"
+}
+
+menu_configure_firewall() {
+    require_root
+    printf '\n--- 配置防火墙 ---\n'
+    local current input answer
+    current="$(current_ssh_port)"
+    read -r -p "SSH 端口 [${current:-22}]: " input
+    SSH_PORT="${input:-${current:-22}}"
+    [[ "$SSH_PORT" =~ ^[0-9]+$ ]] && (( SSH_PORT >= 1 && SSH_PORT <= 65535 )) \
+        || die "端口无效：${SSH_PORT}"
+    OLD_SSH_PORTS=()
+    detect_listening_ports
+    if [[ ${#DETECTED_PORTS[@]} -gt 0 ]]; then
+        printf '检测到正在监听的其它服务端口：%s\n' "${DETECTED_PORTS[*]}"
+        read -r -p "保留这些端口放行吗？[Y/n]: " answer
+        [[ "$answer" =~ ^[Nn]$ ]] || KEEP_LISTENING_PORTS=1
+    fi
+    read -r -p "还要额外放行哪些端口？（如 80/tcp,443/tcp，直接回车=无）: " EXTRA_PORTS_RAW
+    if [[ -n "$EXTRA_PORTS_RAW" ]]; then
+        local -a raw_ports=()
+        local raw normalized
+        IFS=',' read -r -a raw_ports <<< "$EXTRA_PORTS_RAW"
+        for raw in "${raw_ports[@]}"; do
+            [[ -n "$raw" ]] || continue
+            normalized="$(validate_allow_port "$raw")" \
+                || die "端口格式无效：${raw}（例如 80/tcp 或 53/udp）。"
+            array_contains "$normalized" "${EXTRA_PORTS[@]+"${EXTRA_PORTS[@]}"}" \
+                || EXTRA_PORTS+=("$normalized")
+        done
+    fi
+    printf '将启用防火墙：默认拒绝入站、允许出站，放行 SSH 端口 %s' "$SSH_PORT"
+    [[ "$KEEP_LISTENING_PORTS" -eq 1 && ${#DETECTED_PORTS[@]} -gt 0 ]] \
+        && printf '，保留 %s' "${DETECTED_PORTS[*]}"
+    [[ ${#EXTRA_PORTS[@]} -gt 0 ]] && printf '，额外放行 %s' "${EXTRA_PORTS[*]}"
+    printf '。\n'
+    read -r -p "确认执行？[y/N]: " answer
+    [[ "$answer" =~ ^[Yy]$ ]] || die "已取消。"
+    FIREWALL=1
+    setup_firewall
+    log "防火墙配置完成。检查规则：ufw status numbered 或 firewall-cmd --list-all"
+}
+
+menu_close_old_port() {
+    require_root
+    printf '\n--- 关闭旧 SSH 端口（防火墙）---\n'
+    local input answer
+    read -r -p "要关闭的旧 SSH 端口 [22]: " input
+    OLD_PORT_TO_CLOSE="${input:-22}"
+    [[ "$OLD_PORT_TO_CLOSE" =~ ^[0-9]+$ ]] \
+        && (( OLD_PORT_TO_CLOSE >= 1 && OLD_PORT_TO_CLOSE <= 65535 )) \
+        || die "端口无效：${OLD_PORT_TO_CLOSE}"
+    read -r -p "确认已能用新端口登录，并关闭防火墙中的 ${OLD_PORT_TO_CLOSE}/tcp？[y/N]: " answer
+    [[ "$answer" =~ ^[Yy]$ ]] || die "已取消。"
+    remove_old_ssh_port "$OLD_PORT_TO_CLOSE"
+    log "完成。如云安全组中也放行了端口 ${OLD_PORT_TO_CLOSE}，请一并关闭。"
+}
+
+# 在子 shell 中运行菜单动作，失败不退出菜单。
+run_menu_action() {
+    ( "$@" ) || warn "操作未完成，已返回菜单（当前 SSH 会话不受影响）。"
+    printf '\n按回车返回菜单……'
+    read -r _ || true
+}
+
+interactive_menu() {
+    local choice
+    while true; do
+        printf '\n========================================\n'
+        printf '        VPS SSH 加固工具\n'
+        printf '========================================\n'
+        printf '  1) 一键加固（推荐）：添加用户 + 改端口 + 公钥 + 防火墙\n'
+        printf '  2) 添加管理员用户\n'
+        printf '  3) 修改 SSH 登录端口\n'
+        printf '  4) 添加公钥\n'
+        printf '  5) 配置防火墙\n'
+        printf '  6) 查看当前 SSH 状态\n'
+        printf '  7) 关闭旧 SSH 端口（防火墙）\n'
+        printf '  0) 退出\n'
+        printf '========================================\n'
+        if [[ "$EUID" -ne 0 ]]; then
+            warn "当前不是 root：除查看状态外，其它操作需要用 sudo 运行。"
+        fi
+        read -r -p "请选择 [0-7]: " choice || return 0
+        case "$choice" in
+            1) WIZARD=1; run_menu_action run_full ;;
+            2) run_menu_action menu_add_user ;;
+            3) run_menu_action menu_change_port ;;
+            4) run_menu_action menu_add_pubkey ;;
+            5) run_menu_action menu_configure_firewall ;;
+            6) run_menu_action menu_show_status ;;
+            7) run_menu_action menu_close_old_port ;;
+            0) printf '再见。\n'; return 0 ;;
+            *) warn "无效选择，请输入 0-7。" ;;
+        esac
+        # 每个动作使用独立的全局状态，避免相互影响。
+        SSH_USER=""; SSH_PORT=""; PUBKEY_INPUT=""; PUBKEY_FILE=""
+        ALLOW_FROM_RAW=""; EXTRA_PORTS_RAW=""; WIZARD=0
+        PUBKEYS=(); ALLOW_FROM=(); EXTRA_PORTS=(); DETECTED_PORTS=()
+        OLD_SSH_PORTS=(); KEEP_LISTENING_PORTS=0; FIREWALL=1
+        SUDO_MODE="password"; FAIL2BAN=0; BACKUP_DIR=""
+    done
 }
 
 # ---------------------------------------------------------------------- main
@@ -1172,39 +1512,35 @@ parse_args() {
             --firewall-ssh-only)    FIREWALL_SSH_ONLY=1; shift ;;
             --close-old-ssh-port)   CLOSE_OLD_SSH_PORT=1; shift ;;
             --old-port)             OLD_PORT_TO_CLOSE="${2:?--old-port needs a value}"; shift 2 ;;
+            --menu)              MENU=1; shift ;;
             --dry-run|--check-only) DRY_RUN=1; shift ;;
             --yes|-y)            ASSUME_YES=1; shift ;;
             -h|--help)           usage; exit 0 ;;
-            *)                   die "Unknown option: $1 (see --help)" ;;
+            *)                   die "未知选项：$1（见 --help）" ;;
         esac
     done
 }
 
-main() {
-    parse_args "$@"
+run_full() {
     if [[ "$CLOSE_OLD_SSH_PORT" -eq 1 ]]; then
-        [[ "$EUID" -eq 0 ]] || die "Run --close-old-ssh-port as root (sudo)."
+        [[ "$EUID" -eq 0 ]] || die "请以 root 运行 --close-old-ssh-port（sudo）。"
         [[ "$OLD_PORT_TO_CLOSE" =~ ^[0-9]+$ ]] \
             && (( OLD_PORT_TO_CLOSE >= 1 && OLD_PORT_TO_CLOSE <= 65535 )) \
-            || die "Invalid --old-port value: ${OLD_PORT_TO_CLOSE}"
+            || die "--old-port 值无效：${OLD_PORT_TO_CLOSE}"
         remove_old_ssh_port "$OLD_PORT_TO_CLOSE"
-        log "Done. Also close port ${OLD_PORT_TO_CLOSE} in your cloud security group if it is open there."
+        log "完成。如云安全组中也放行了端口 ${OLD_PORT_TO_CLOSE}，请一并关闭。"
         return 0
     fi
     prompt_missing
     preflight
     print_plan
     if [[ "$DRY_RUN" -eq 1 ]]; then
-        log "Dry run only; nothing was changed."
+        log "仅为演练（dry-run），未做任何修改。"
         return 0
     fi
     confirm
 
-    BACKUP_DIR="/root/.ssh-hardening-backups/$(date +%Y%m%d-%H%M%S)"
-    mkdir -p "${BACKUP_DIR}/files"
-    chmod 0700 "/root/.ssh-hardening-backups" "$BACKUP_DIR"
-    : > "${BACKUP_DIR}/manifest"
-    log "Backups will be kept in ${BACKUP_DIR}."
+    init_backup_dir
 
     setup_user
     install_pubkeys
@@ -1215,25 +1551,25 @@ main() {
 
     if ! validate_sshd; then
         rollback_config
-        die "sshd configuration validation failed; original config restored."
+        die "sshd 配置校验失败，已恢复原配置。"
     fi
-    log "sshd configuration syntax is valid."
+    log "sshd 配置语法校验通过。"
 
     if ! restart_ssh; then
         rollback_config
-        die "sshd restart failed; original config restored. Check: journalctl -u ssh -u sshd --no-pager -n 50"
+        die "sshd 重启失败，已恢复原配置。检查：journalctl -u ssh -u sshd --no-pager -n 50"
     fi
-    log "sshd restarted."
+    log "sshd 已重启。"
 
     if ! verify_effective; then
         rollback_config
-        die "Effective sshd settings do not match the plan (a Match block or another drop-in may be overriding them); original config restored."
+        die "实际生效的 sshd 设置与计划不符（可能被 Match 块或其它 drop-in 覆盖），已恢复原配置。"
     fi
-    log "Effective sshd settings verified (port, root login, key-only auth, AllowUsers)."
+    log "实际生效的 sshd 设置已验证（端口、root 登录、仅公钥认证、AllowUsers）。"
 
     if ! verify_listening; then
         rollback_config
-        die "sshd is not listening on the new port; original config restored."
+        die "sshd 未在新端口监听，已恢复原配置。"
     fi
 
     setup_fail2ban
@@ -1241,19 +1577,30 @@ main() {
 
     cat <<EOF
 
-Done. Login from now on with:
+完成。今后使用以下命令登录：
 
-    ssh -p ${SSH_PORT} ${SSH_USER}@<server-ip>
+    ssh -p ${SSH_PORT} ${SSH_USER}@<服务器IP>
 
-Final checklist:
-  1. Make sure ${SSH_PORT}/tcp is open in the cloud security group, and
-     close the old SSH port there$( [[ "$OLD_PORTS_CLOSED" -eq 1 ]] && echo " (already closed in the host firewall)" || echo "" ).
-  2. Review the host firewall rules once: $( [[ "$FIREWALL_BACKEND" == "firewalld" ]] && echo "firewall-cmd --list-all" || echo "ufw status numbered" )
-  3. Keep the private key backed up safely - password and root SSH login
-     are now disabled, so the key (plus your cloud console) is the way in.
+最后检查清单：
+  1. 确保云安全组已放行 ${SSH_PORT}/tcp，并在安全组中关闭旧 SSH 端口$( [[ "$OLD_PORTS_CLOSED" -eq 1 ]] && echo "（主机防火墙中已关闭）" || echo "" )。
+  2. 检查一遍主机防火墙规则：$( [[ "$FIREWALL_BACKEND" == "firewalld" ]] && echo "firewall-cmd --list-all" || echo "ufw status numbered" )
+  3. 妥善备份私钥——密码和 root 登录均已禁用，私钥（加云控制台）是唯一的入口。
 
-Backups of the previous configuration: ${BACKUP_DIR}
+原配置备份位置：${BACKUP_DIR}
 EOF
+}
+
+main() {
+    if [[ $# -eq 0 ]] && is_tty; then
+        interactive_menu
+        return 0
+    fi
+    parse_args "$@"
+    if [[ "$MENU" -eq 1 ]]; then
+        interactive_menu
+        return 0
+    fi
+    run_full
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

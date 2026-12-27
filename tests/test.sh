@@ -82,6 +82,29 @@ if command -v ssh-keygen >/dev/null 2>&1; then
     rm -f "$drykey" "${drykey}.key" "${drykey}.key.pub"
 fi
 
+# Chinese interactive menu: exit immediately, and view status then exit.
+menu_out="$(printf '0\n' | ./harden-ssh.sh --menu 2>/dev/null)"
+if grep -q '一键加固' <<< "$menu_out"; then
+    printf 'ok   - Chinese menu shows and exits\n'
+else
+    printf 'FAIL - Chinese menu shows and exits\n'
+    failures=$((failures + 1))
+fi
+menu_out="$(printf '6\n\n0\n' | ./harden-ssh.sh --menu 2>/dev/null)"
+if grep -q '当前 SSH 状态' <<< "$menu_out"; then
+    printf 'ok   - menu status view\n'
+else
+    printf 'FAIL - menu status view\n'
+    failures=$((failures + 1))
+fi
+help_out="$(./harden-ssh.sh --help 2>/dev/null)"
+if grep -q '中文交互菜单' <<< "$help_out"; then
+    printf 'ok   - Chinese help\n'
+else
+    printf 'FAIL - Chinese help\n'
+    failures=$((failures + 1))
+fi
+
 if [[ "$failures" -gt 0 ]]; then
     printf '\n%d test(s) failed.\n' "$failures"
     exit 1

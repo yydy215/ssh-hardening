@@ -1439,6 +1439,32 @@ menu_close_old_port() {
     log "完成。如云安全组中也放行了端口 ${OLD_PORT_TO_CLOSE}，请一并关闭。"
 }
 
+menu_update_script() {
+    printf '\n--- 更新脚本 ---\n'
+    local url="https://raw.githubusercontent.com/yydy215/ssh-hardening/main/harden-ssh.sh"
+    local self tmp answer
+    self="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+    [[ -w "$self" ]] || die "当前脚本文件不可写（${self}），请用 sudo 运行后再更新，或重新运行安装命令。"
+    read -r -p "从 GitHub 下载最新版并覆盖 ${self}？[y/N]: " answer
+    [[ "$answer" =~ ^[Yy]$ ]] || die "已取消。"
+    tmp="$(mktemp)"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL "$url" -o "$tmp" || { rm -f "$tmp"; die "下载失败：${url}"; }
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO "$tmp" "$url" || { rm -f "$tmp"; die "下载失败：${url}"; }
+    else
+        rm -f "$tmp"
+        die "未找到 curl 或 wget，请先安装其中之一。"
+    fi
+    if ! bash -n "$tmp" || ! grep -q 'VPS SSH 加固工具' "$tmp"; then
+        rm -f "$tmp"
+        die "下载内容校验失败，未覆盖当前脚本。"
+    fi
+    install -m 0755 "$tmp" "$self"
+    rm -f "$tmp"
+    log "更新完成。请退出菜单后重新运行脚本使用新版。"
+}
+
 # 在子 shell 中运行菜单动作，失败不退出菜单。
 run_menu_action() {
     ( "$@" ) || warn "操作未完成，已返回菜单（当前 SSH 会话不受影响）。"
@@ -1459,12 +1485,13 @@ interactive_menu() {
         printf '  5) 配置防火墙\n'
         printf '  6) 查看当前 SSH 状态\n'
         printf '  7) 关闭旧 SSH 端口（防火墙）\n'
+        printf '  8) 更新脚本到最新版\n'
         printf '  0) 退出\n'
         printf '========================================\n'
         if [[ "$EUID" -ne 0 ]]; then
             warn "当前不是 root：除查看状态外，其它操作需要用 sudo 运行。"
         fi
-        read -r -p "请选择 [0-7]: " choice || return 0
+        read -r -p "请选择 [0-8]: " choice || return 0
         case "$choice" in
             1) WIZARD=1; run_menu_action run_full ;;
             2) run_menu_action menu_add_user ;;
@@ -1473,8 +1500,9 @@ interactive_menu() {
             5) run_menu_action menu_configure_firewall ;;
             6) run_menu_action menu_show_status ;;
             7) run_menu_action menu_close_old_port ;;
+            8) run_menu_action menu_update_script ;;
             0) printf '再见。\n'; return 0 ;;
-            *) warn "无效选择，请输入 0-7。" ;;
+            *) warn "无效选择，请输入 0-8。" ;;
         esac
         # 每个动作使用独立的全局状态，避免相互影响。
         SSH_USER=""; SSH_PORT=""; PUBKEY_INPUT=""; PUBKEY_FILE=""

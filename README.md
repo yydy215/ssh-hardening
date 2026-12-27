@@ -36,12 +36,34 @@ cat ~/.ssh/id_ed25519.pub   # 这是公钥，可以上传；私钥 id_ed25519 �
 
 优先用 Ed25519；RSA 至少 3072 位（脚本会拒绝更短的 RSA 公钥）。也可以用硬件密钥（`sk-ssh-ed25519@openssh.com`）。
 
-### 2. 在 VPS 上运行脚本
+### 2. 在 VPS 上运行脚本（一条命令）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yydy215/ssh-hardening/main/install.sh | sudo bash
+```
+
+这一条命令会把脚本安装为系统命令 `ssh-hardening` 并直接进入中文菜单。以后再用只需：
+
+```bash
+sudo ssh-hardening
+```
+
+更新到最新版：重新运行上面的安装命令，或在菜单里选 `8) 更新脚本到最新版`。
+
+不想安装、只想下载脚本文件运行，也是一条命令：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yydy215/ssh-hardening/main/harden-ssh.sh -o harden-ssh.sh && chmod +x harden-ssh.sh && sudo ./harden-ssh.sh
+```
+
+注意不要用 `curl .../harden-ssh.sh | sudo bash` 直接管道运行主脚本：管道会占用标准输入，菜单就读不到你的选择。上面的安装命令没这个问题，安装器会把菜单的输入切回终端。
+
+想先看代码再运行（推荐的安全习惯）：
 
 ```bash
 git clone https://github.com/yydy215/ssh-hardening.git
 cd ssh-hardening
-less harden-ssh.sh          # 先看一遍再以 root 运行，这是好习惯
+less harden-ssh.sh          # 先看一遍再以 root 运行
 chmod +x harden-ssh.sh
 sudo ./harden-ssh.sh        # 进入中文交互菜单
 ```
@@ -59,12 +81,11 @@ sudo ./harden-ssh.sh        # 进入中文交互菜单
   5) 配置防火墙
   6) 查看当前 SSH 状态
   7) 关闭旧 SSH 端口（防火墙）
+  8) 更新脚本到最新版
   0) 退出
 ========================================
-请选择 [0-7]:
+请选择 [0-8]:
 ```
-
-不推荐 `curl ... | sudo bash` 这种用法——以 root 执行的代码应该先落盘、先看过。
 
 非交互式示例：
 

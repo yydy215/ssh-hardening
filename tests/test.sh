@@ -105,6 +105,21 @@ else
     failures=$((failures + 1))
 fi
 
+# install.sh: install from a local file:// source into a temp path.
+install_tmp="$(mktemp -d)"
+if SSH_HARDENING_SOURCE_URL="file://$PWD/harden-ssh.sh" \
+   SSH_HARDENING_INSTALL_PATH="$install_tmp/ssh-hardening" \
+   SSH_HARDENING_NO_RUN=1 \
+   bash install.sh >/dev/null 2>&1 \
+   && [[ -x "$install_tmp/ssh-hardening" ]] \
+   && grep -q 'VPS SSH 加固工具' "$install_tmp/ssh-hardening"; then
+    printf 'ok   - install.sh installs executable command\n'
+else
+    printf 'FAIL - install.sh installs executable command\n'
+    failures=$((failures + 1))
+fi
+rm -rf "$install_tmp"
+
 if [[ "$failures" -gt 0 ]]; then
     printf '\n%d test(s) failed.\n' "$failures"
     exit 1
